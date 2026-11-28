@@ -34,6 +34,14 @@
     #squadBody label { margin-right:.2rem !important; }
     #squadBody select { min-width:3.6rem; padding-right:1.2rem; }
   }
+  .lgrid { display:grid; grid-template-columns:repeat(auto-fill,minmax(7rem,1fr)); gap:.4rem; margin:.4rem 0; }
+  .lgrid button { margin:0; padding:.7rem .3rem; font-size:1rem; }
+  .lact button { padding:1.1rem .3rem; font-weight:700; }
+  .lscore { font-size:2.2rem; text-align:center; margin:.2rem 0; }
+  #liveClock { font-size:2rem; font-variant-numeric:tabular-nums; width:7.5rem; text-align:center; padding:.1rem; margin:0; }
+  .chip { display:inline-block; padding:.25rem .55rem; border-radius:1rem; background:#555; color:#fff; margin:.15rem; cursor:pointer; font-size:.9rem; }
+  .lpick { position:sticky; top:0; z-index:5; box-shadow:0 4px 12px rgba(0,0,0,.35); }
+  #live .row button { width:auto; margin:0; }
 </style>
 </head>
 <body>
@@ -118,14 +126,20 @@
   </section>
 
   <section id="tab-resultat">
-    <h3>Resultat</h3>
-    <p class="muted">Matcher med fastställd uttagning visas här. Individuell statistik är inte publik i pantamera-serierna på innebandy.se, så mål, assist och utvisningar matas in här. Slutresultat hämtas vid innebandy.se-import.</p>
+    <h3>Matchprotokoll</h3>
+    <p class="muted">Fastställda matcher och spelade matcher från innebandy.se. Tryck <b>Live</b> för snabbinmatning på mobilen under match: klocka, femma på plan, mål, skott, utvisningar, MV-byten och timeouts. Spelsituation (PP/BP) räknas ut från utvisningarna.</p>
+    <div id="ibPlayed"></div>
+    <div id="live" hidden></div>
     <div id="games"></div>
   </section>
 
   <section id="tab-statistik">
     <h3>Poängliga</h3>
-    <table><thead><tr><th>Spelare</th><th class="small">M</th><th class="small">Mål</th><th class="small">Ass</th><th class="small">Poäng</th><th class="small">Utv</th></tr></thead><tbody id="statBody"></tbody></table>
+    <table><thead><tr><th>Spelare</th><th class="small">M</th><th class="small">Mål</th><th class="small">Ass</th><th class="small">Poäng</th><th class="small" title="Poäng i powerplay">PP</th><th class="small" title="Poäng i boxplay">BP</th><th class="small">Utv</th><th class="small">+/-</th></tr></thead><tbody id="statBody"></tbody></table>
+    <h4>Målvakter</h4>
+    <table><thead><tr><th>Målvakt</th><th class="small">M</th><th class="small">Skott mot</th><th class="small">Insläppta</th><th class="small">Räddn %</th></tr></thead><tbody id="gkBody"></tbody></table>
+    <h4>Lag i spelsituationer</h4>
+    <div id="sits"></div>
     <h4>Producerat tillsammans (mål + assist)</h4>
     <div id="pairs"></div>
     <h4>Femmor</h4>
@@ -473,76 +487,393 @@ const pname = id => state.players.find(p => p.id === id)?.name ||
 const nLines = m => Math.max(1, ...(m.final || []).map(f => f.line || 0));
 function finalView(m) {
   const n = nLines(m), opt = (v, cur, lbl) => `<option value="${v}"${v === cur ? " selected" : ""}>${lbl}</option>`;
-  const row = f => `<div class="row" style="margin:.15rem 0">${posTag(f.pos)} <span style="flex:1">${esc(pname(f.pid))}</span>` +
-    `<select data-fpos="${m.id}|${f.pid}" style="width:4.5rem;padding:.1rem">${POS.map(p => opt(p, f.pos, p)).join("")}</select>` +
-    (f.pos === "MV" ? "" : `<select data-fline="${m.id}|${f.pid}" style="width:4.5rem;padding:.1rem">${Array.from({ length: n + 1 }, (_, i) => opt(i + 1, f.line, (i + 1) + ":a")).join("")}</select>`) +
-    `<a href="#" data-frm="${m.id}|${f.pid}" style="text-decoration:none;color:#c0392b">✕</a></div>`;
   const fin = m.final, free = sorted().filter(p => !fin.some(f => f.pid === p.id));
-  return `<article style="border:2px solid var(--pico-primary)"><header class="row" style="justify-content:space-between"><span><b>${esc(m.name)}</b> <span class="muted">${m.start ? esc(fmtWhen(m.start)) + " · " : ""}${fin.length} spelare · slutlig</span></span>` +
+  const sel = "width:4.5rem;padding:.1rem";
+  // Steg 1: vilka som spelar och på vilken position
+  const squad = POS.map(x => fin.filter(f => f.pos === x)).filter(a => a.length).map(a => a.map(f =>
+    `<div class="row" style="margin:.15rem 0">${posTag(f.pos)} <span style="flex:1">${esc(pname(f.pid))}</span>` +
+    `<select data-fpos="${m.id}|${f.pid}" style="${sel}">${POS.map(p => opt(p, f.pos, p)).join("")}</select>` +
+    `<a href="#" data-frm="${m.id}|${f.pid}" style="text-decoration:none;color:#c0392b">✕</a></div>`).join("")).join("");
+  // Steg 2: femmor
+  const member = f => `<div class="row" style="margin:.15rem 0">${posTag(f.pos)} <span style="flex:1">${esc(pname(f.pid))}</span>` +
+    (m.linesFixed ? "" : `<select data-fline="${m.id}|${f.pid}" style="${sel}">${opt(0, f.line || 0, "–")}${Array.from({ length: n + 1 }, (_, i) => opt(i + 1, f.line, (i + 1) + ":a")).join("")}</select>`) + `</div>`;
+  const byPos = (a, b) => "BCF".indexOf(a.pos) - "BCF".indexOf(b.pos);
+  const lineList = fl => fl.filter(f => f.pos !== "MV").sort(byPos);
+  const count = fl => ["B", "C", "F"].map(p => `${fl.filter(f => f.pos === p).length}${p}`).join(" ");
+  const loose = lineList(fin.filter(f => !f.line));
+  const lines = Array.from({ length: n }, (_, i) => { const fl = lineList(fin.filter(f => f.line === i + 1));
+    return `<b>${i + 1}:a femman</b> <span class="muted">${count(fl)}</span>` + fl.map(member).join(""); }).join("") +
+    (loose.length ? `<b style="color:#c0392b">Utan femma</b>` + loose.map(member).join("") : "");
+  return `<article style="border:2px solid var(--pico-primary)"><header class="row" style="justify-content:space-between"><span><b>${esc(m.name)}</b> <span class="muted">${m.start ? esc(fmtWhen(m.start)) + " · " : ""}${fin.length} spelare · uttagning fastställd</span></span>` +
     `<button class="outline secondary" data-unfix="${m.id}">Tillbaka till förslag</button></header>` +
-    `<b>Målvakt</b>` + fin.filter(f => f.pos === "MV").map(row).join("") +
-    Array.from({ length: n }, (_, i) => `<b>${i + 1}:a femman</b>` + fin.filter(f => f.pos !== "MV" && f.line === i + 1)
-      .sort((a, b) => "BCF".indexOf(a.pos) - "BCF".indexOf(b.pos)).map(row).join("")).join("") +
-    `<footer class="row"><select data-faddsel="${m.id}" style="flex:1"><option value="">Lägg till spelare…</option>${free.map(p => `<option value="${p.id}">${esc(p.name)}${p.available === false ? " (kan ej)" : ""}</option>`).join("")}</select></footer></article>`;
+    `<details${m.linesFixed ? "" : " open"}><summary><b>Laguttagning</b></summary>${squad}` +
+    `<select data-faddsel="${m.id}"><option value="">Lägg till spelare…</option>${free.map(p => `<option value="${p.id}">${esc(p.name)}${p.available === false ? " (kan ej)" : ""}</option>`).join("")}</select></details>` +
+    `<hr><div class="row" style="justify-content:space-between"><b>Femmor${m.linesFixed ? " · fastställda" : ""}</b><span class="row">` +
+    (m.linesFixed ? `<button class="outline secondary" data-linesedit="${m.id}">Ändra femmor</button>` :
+      `<button class="outline secondary" data-linesauto="${m.id}">Föreslå igen</button><button data-linesfix="${m.id}">Fastställ femmor</button>`) + `</span></div>` +
+    `<div class="muted">MV: ${fin.filter(f => f.pos === "MV").map(f => esc(pname(f.pid))).join(", ") || "–"}</div>${lines}` + specView(m) + `</article>`;
+}
+function specView(m) {
+  const field = m.final.filter(f => f.pos !== "MV");
+  const unit = (k, u, ui) => `<div class="row" style="margin:.15rem 0">${u.map((pid, i) =>
+    `<select data-spec="${m.id}|${k}|${ui}|${i}" style="flex:1;min-width:7rem;padding:.1rem"><option value="">–</option>${field.map(f =>
+      `<option value="${f.pid}"${f.pid === pid ? " selected" : ""}>${f.pos} ${esc(pname(f.pid))}</option>`).join("")}</select>`).join("")}</div>`;
+  const both = (m.pp || []).flat().filter(x => (m.bp || []).flat().includes(x));
+  return `<hr><div class="row" style="justify-content:space-between"><b>Powerplay / Boxplay</b><button class="outline secondary" data-specauto="${m.id}">Föreslå</button></div>` +
+    (m.pp ? `<span class="pos C">PP</span>` + m.pp.map((u, i) => unit("pp", u, i)).join("") : "") +
+    (m.bp ? `<span class="pos MV">BP</span>` + m.bp.map((u, i) => unit("bp", u, i)).join("") : "") +
+    (both.length ? `<div class="muted">I både PP och BP: ${both.map(x => esc(pname(x))).join(", ")}</div>` : "") +
+    (m.pp ? "" : `<div class="muted">Förslaget utgår från närvaron och att alla får chansen (färre tidigare PP/BP-byten går före). PP: offensiva spelare och poäng (särskilt i PP). BP: defensiva spelare.</div>`);
+}
+// PP: 5 utespelare (offensivt), BP: 4 (defensivt). Historik från andra matcher gör att alla roteras in.
+function autoSpec(m) {
+  const h = {}, get = id => h[id] ||= { pp: 0, bp: 0, ppPts: 0, bpPts: 0, pts: 0 };
+  for (const g of allGames()) if (g !== m) {
+    for (const k of ["pp", "bp"]) for (const id of (g[k] || []).flat()) if (id) get(id)[k]++;
+    for (const e of g.events || []) if (e.t === "g") for (const id of [e.s, e.a]) if (id) {
+      get(id).pts++; if (e.sit === "PP") get(id).ppPts++; if (e.sit === "BP") get(id).bpPts++; }
+  }
+  const mx = k => Math.max(1, ...Object.values(h).map(x => x[k]));
+  const OFF = { F: 1, C: .8, B: .3 }, DEF = { B: 1, C: .8, F: .4 };
+  const att = f => { const p = state.players.find(x => x.id === f.pid); return p ? score(p) : 0; };
+  const rank = {
+    pp: f => { const x = get(f.pid); return OFF[f.pos] + att(f) + .6 * x.ppPts / mx("ppPts") + .3 * x.pts / mx("pts") - .8 * x.pp / mx("pp"); },
+    bp: f => { const x = get(f.pid); return DEF[f.pos] + att(f) - .8 * x.bp / mx("bp"); },
+  };
+  const field = m.final.filter(f => f.pos !== "MV");
+  const build = (k, tpl, avoid) => {
+    const u = [];
+    for (const pos of tpl) {
+      const free = field.filter(f => !u.includes(f.pid)).sort((a, b) => rank[k](b) - rank[k](a));
+      const c = free.find(f => f.pos === pos && !avoid.includes(f.pid)) || free.find(f => !avoid.includes(f.pid)) || free[0];
+      if (c) u.push(c.pid);
+    }
+    return u;
+  };
+  m.bp = [build("bp", ["B", "B", "C", "F"], [])];
+  m.pp = [build("pp", ["F", "F", "C", "B", "F"], m.bp.flat())];
+}
+function autoLines(m) {
+  const slots = m.final.map(f => { const p = state.players.find(x => x.id === f.pid); return { f, pos: f.pos, e: { s: p ? score(p) : 0 } }; });
+  const fs = femmor({ match: m, slots });
+  for (const y of slots) y.f.line = y.pos === "MV" ? 0 : fs.findIndex(f => ["B", "C", "F"].some(p => f[p].includes(y))) + 1;
 }
 function fixMatch(mid) {
   const l = select().lineups.find(x => x.match.id === mid);
-  const fs = femmor(l), lineOf = y => fs.findIndex(f => ["B", "C", "F"].some(p => f[p].includes(y))) + 1;
-  l.match.final = l.slots.map(y => ({ pid: y.e.p.id, name: y.e.p.name, pos: y.pos, line: y.pos === "MV" ? 0 : lineOf(y) }));
+  l.match.final = l.slots.map(y => ({ pid: y.e.p.id, name: y.e.p.name, pos: y.pos, line: 0 }));
+  autoLines(l.match);
 }
 
-// ---------- Resultat ----------
+// ---------- Matchprotokoll ----------
 const allGames = () => [...(state.games || []), ...state.matches.filter(m => m.final)];
 const findGame = id => allGames().find(g => g.id === id);
 function lineOfIn(g, pid) { return (g.final || []).find(f => f.pid === pid)?.line || ""; }
+const ibScore = ib => { const home = norm(ib.home) === norm(state.ibTeam); return { us: home ? ib.gh : ib.ga, them: home ? ib.ga : ib.gh }; };
+const pnr = id => { const p = state.players.find(x => x.id === id); return p && p.nr != null && p.nr !== "" ? "#" + p.nr + " " : ""; };
+const who = id => id ? pnr(id) + esc(pname(id)) : "–";
+const PLEN = g => (+g.plen || 15) * 60;
+const mmss = s => { const v = String(s ?? "").trim(), d = v.match(/^(\d{1,2})(\d{2})$/); if (d) return +d[1] * 60 + +d[2];
+  const m = v.match(/^(\d{1,3})(?:[:.](\d{1,2}))?$/); return m ? +m[1] * 60 + (+m[2] || 0) : null; };
+const fmtT = s => `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+const tAbs = (g, e) => ((+e.p || 1) - 1) * PLEN(g) + (mmss(e.time) ?? PLEN(g) - 1);
+const sortEv = g => (g.events || []).sort((x, y) => tAbs(g, x) - tAbs(g, y));
+const EV = { g: "Mål", ga: "Insläppt", pen: "Utv vi", open: "Utv mot", gk: "MV-byte", to: "Timeout" };
+const PEN = [[2, "2"], [4, "2+2"], [5, "5"], [10, "10"], [25, "MS"]];
+const penLbl = m => (PEN.find(x => x[0] == m) || [0, m])[1] + (m == 25 ? "" : " min");
+const teamMin = m => m == 10 ? 0 : m == 25 ? 5 : +m || 2; // 10 min är personligt och påverkar inte numerären
+const lineOn = (g, line) => (g.final || []).filter(f => f.line === line && f.pos !== "MV").map(f => f.pid);
+const goalies = g => [...new Set([...(g.final || []).filter(f => f.pos === "MV").map(f => f.pid),
+  ...(g.events || []).filter(e => e.t === "gk" && e.s).map(e => e.s)])];
+// Målvakt i mål vid händelsen: start-MV, sedan senaste MV-byte före (tom = tom bur).
+function gkAt(g, e) {
+  let cur = (g.final || []).find(f => f.pos === "MV")?.pid || null;
+  const T = tAbs(g, e);
+  for (const x of g.events || []) { if (x === e) break; if (x.t === "gk" && tAbs(g, x) <= T) cur = x.s || null; }
+  return cur;
+}
+// Numerär från utvisningar med tid. En 2-minutare tar slut när motståndaren gör mål.
+function sitAt(g, T) {
+  let us = 0, them = 0;
+  const evs = g.events || [];
+  for (const x of evs) if ((x.t === "pen" || x.t === "open") && x.time) {
+    const s = tAbs(g, x), d = teamMin(x.min) * 60;
+    if (!d || T < s || T >= s + d) continue;
+    const ended = x.min == 2 && evs.some(y => y.time && y.t === (x.t === "pen" ? "ga" : "g") && tAbs(g, y) > s && tAbs(g, y) < T);
+    if (!ended) x.t === "pen" ? us++ : them++;
+  }
+  return us > them ? "BP" : them > us ? "PP" : "";
+}
+const clockNow = g => { const c = g.clock; if (!c) return null; return Math.max(0, Math.min(PLEN(g), c.base + (c.run ? (Date.now() - c.at) / 1000 : 0))); };
+function addEvent(g, e) {
+  e.id = uid();
+  if ((e.t === "g" || e.t === "ga") && !e.sit && e.time) e.sit = sitAt(g, tAbs(g, e)) || null;
+  (g.events ||= []).push(e); sortEv(g); return e;
+}
+function evText(g, e) {
+  const sit = e.sit ? ` <span class="pos ${e.sit === "PP" ? "C" : "MV"}">${e.sit}</span>` : "";
+  return `<span class="muted">${e.p === 4 ? "FÖ" : "P" + (e.p || 1)} ${esc(e.time || "")}</span> ` + ({
+    g: () => `<b>MÅL</b> ${who(e.s)}${e.a ? ` <span class="muted">(${who(e.a)})</span>` : ""}${sit}`,
+    ga: () => `<b style="color:#c0392b">Insläppt</b>${sit} <span class="muted">MV ${who(e.gk || gkAt(g, e))}</span>`,
+    pen: () => `Utv ${who(e.s)} ${penLbl(e.min)}${e.code ? " · " + esc(e.code) : ""}`,
+    open: () => `Utv mot ${e.nr ? "#" + esc(e.nr) + " " : ""}${penLbl(e.min)}`,
+    gk: () => `MV in: ${e.s ? who(e.s) : "Tom bur"}`,
+    to: () => `Timeout ${e.side === "them" ? "mot" : "vi"}`,
+  }[e.t] || (() => e.t))();
+}
+
+// ---------- Live (mobil) ----------
+const live = { id: null, on: [], step: null, last: null };
+function liveView(g) {
+  const fin = g.final || [], ev = g.events || [], c = g.clock || { p: 1, base: 0, run: false }, P = c.p || 1;
+  const us = ev.filter(e => e.t === "g").length, them = ev.filter(e => e.t === "ga").length;
+  const nowE = { p: P, time: fmtT(clockNow(g) ?? 0) }, gk = gkAt(g, nowE);
+  const sf = (g.sf || [])[P] || 0, sa = Object.values(g.sa || {}).reduce((a, arr) => a + ((arr || [])[P] || 0), 0);
+  const b = (attr, label, cls = "", style = "") => `<button ${attr} class="${cls}" style="${style}">${label}</button>`;
+  const field = fin.filter(f => f.pos !== "MV");
+  let pick = "";
+  if (live.step) {
+    const st = live.step, on = field.filter(f => live.on.includes(f.pid)), off = field.filter(f => !live.on.includes(f.pid));
+    const grid = (list, extra) => `<div class="lgrid">${list.map(f => b(`data-lpick="${f.pid}"`, `${pnr(f.pid)}${esc(pname(f.pid).split(" ")[0])}`, live.on.includes(f.pid) ? "" : "secondary")).join("")}${extra}</div>`;
+    const title = { s: "Målskytt", a: "Assist", ps: "Vem fick utvisning?", pm: "Utvisning vi – minuter", om: "Utvisning mot – minuter", gk: "Vem går in i mål?" }[st.stage];
+    pick = `<article class="lpick"><header class="row" style="justify-content:space-between"><b>${title}</b>${b("data-lcancel", "Avbryt", "outline secondary")}</header>` + (
+      st.stage === "s" ? grid([...on, ...off], b('data-lpick=""', "Okänd", "outline")) :
+      st.stage === "a" ? grid([...on, ...off].filter(f => f.pid !== st.ev.s), b('data-lpick=""', "Ingen assist", "outline")) :
+      st.stage === "ps" ? grid([...on, ...off, ...fin.filter(f => f.pos === "MV")], "") :
+      st.stage === "gk" ? grid([...fin.filter(f => f.pos === "MV"), ...field], b('data-lpick=""', "Tom bur", "outline")) :
+      `<div class="lgrid">${PEN.map(([v, l]) => b(`data-lpick="${v}"`, l)).join("")}</div>` +
+        (st.stage === "om" ? `<input id="liveOppNr" inputmode="numeric" placeholder="Nr (valfritt)">` : "")) + `</article>`;
+  }
+  const nl = nLines(g);
+  return `<article data-gid="${g.id}">` +
+    `<div class="row" style="justify-content:space-between">${b("data-lclose", "← Protokoll", "outline secondary")}<b>${esc(g.name)}</b></div>` +
+    `<div class="lscore">VI <b>${us}</b> – <b>${them}</b> MOT</div>` +
+    `<div class="row" style="justify-content:center">${[1, 2, 3, 4].map(p => b(`data-lper="${p}"`, p === 4 ? "FÖ" : "P" + p, p === P ? "" : "outline")).join("")}</div>` +
+    `<div class="row" style="justify-content:center;margin:.4rem 0"><input id="liveClock" data-lclockset inputmode="numeric" title="Skriv tid, t.ex. 1234 = 12:34" value="${fmtT(clockNow(g) ?? 0)}" onfocus="this.select()">` +
+      b("data-lrun", c.run ? "⏸ Paus" : "▶ Start", c.run ? "secondary" : "") + b('data-ladj="-10"', "−10s", "outline secondary") + b('data-ladj="10"', "+10s", "outline secondary") + `</div>` +
+    pick +
+    `<div class="lgrid lact">` +
+      b('data-lact="g"', "MÅL VI", "", "background:#27ae60;border-color:#27ae60") + b('data-lact="ga"', "MÅL MOT", "", "background:#c0392b;border-color:#c0392b") +
+      b('data-lact="sf"', `Skott vi +1 <small>(${sf})</small>`, "outline") + b('data-lact="sa"', `Skott mot +1 <small>(${sa})</small>`, "outline") +
+      b('data-lact="pen"', "Utv vi", "secondary") + b('data-lact="open"', "Utv mot", "secondary") +
+      b('data-lact="gk"', "MV-byte", "outline secondary") + b('data-lact="tous"', "Timeout vi", "outline secondary") + b('data-lact="tothem"', "Timeout mot", "outline secondary") +
+      b('data-lact="sf-"', "Skott vi −1", "outline secondary") + b('data-lact="sa-"', "Skott mot −1", "outline secondary") + `</div>` +
+    `<div class="row"><b>På plan</b>${Array.from({ length: nl }, (_, i) => b(`data-lline="${i + 1}"`, (i + 1) + ":a", "outline")).join("")}` +
+      (g.pp?.[0] ? b('data-lline="pp"', "PP", "outline") : "") + (g.bp?.[0] ? b('data-lline="bp"', "BP", "outline") : "") + b('data-lline="0"', "Rensa", "outline secondary") + `</div>` +
+    `<div>${live.on.map(id => `<span class="chip" data-lon="${id}">${who(id)} ✕</span>`).join("") || `<span class="muted">Ingen vald – plus/minus sparas inte.</span>`}` +
+      `<select data-lonadd style="margin-top:.3rem"><option value="">+ spelare på plan…</option>${field.filter(f => !live.on.includes(f.pid)).map(f => `<option value="${f.pid}">${who(f.pid)}</option>`).join("")}</select></div>` +
+    `<p class="muted">I mål: ${gk ? who(gk) : "Tom bur"}</p>` +
+    `<b>Senaste</b><div>${ev.slice().reverse().slice(0, 8).map(e => `<div class="row" style="margin:.2rem 0"><input data-evf="${e.id}|time" inputmode="numeric" value="${esc(e.time || "")}" placeholder="mm:ss" onfocus="this.select()" style="width:4.8rem;padding:.15rem;margin:0">${evText(g, e)} <a href="#" data-evdel="${e.id}" style="text-decoration:none;color:#c0392b">✕</a></div>`).join("") || `<span class="muted">Inga händelser än.</span>`}</div>` +
+    `</article>`;
+}
+setInterval(() => { const el = $("liveClock"), g = live.id && findGame(live.id); if (el && g?.clock?.run && document.activeElement !== el) el.value = fmtT(clockNow(g)); }, 500);
+
 function renderGames() {
   const gs = allGames().sort((a, b) => (b.start || "").localeCompare(a.start || ""));
   for (const g of gs) if (g.ibId && !g.score) {
     const ib = (state.ibMatches || []).find(x => x.id === g.ibId);
-    if (ib && ib.gh != null) { const home = norm(ib.home) === norm(state.ibTeam); g.score = { us: home ? ib.gh : ib.ga, them: home ? ib.ga : ib.gh }; }
+    if (ib && ib.gh != null) g.score = ibScore(ib);
   }
+  const lg = live.id && findGame(live.id);
+  $("live").hidden = !lg; $("games").hidden = !!lg; $("ibPlayed").hidden = !!lg;
+  $("live").innerHTML = lg ? liveView(lg) : "";
+  const nowIso = new Date().toISOString().slice(0, 16);
+  const played = (state.ibMatches || []).filter(m => m.start && m.start.slice(0, 16) < nowIso && !allGames().some(g => g.ibId === m.id));
+  $("ibPlayed").innerHTML = played.length ? `<details><summary>Spelade matcher från innebandy.se (${played.length}) – lägg till för att föra protokoll</summary>` +
+    played.map(m => `<div class="row" style="margin:.2rem 0"><span style="flex:1">${esc(fmtWhen(m.start))} ${esc(m.home)} – ${esc(m.away)} <b>${m.gh != null ? m.gh + "–" + m.ga : ""}</b></span>` +
+      `<button class="outline" data-ibgame="${esc(m.id)}">Lägg till</button></div>`).join("") + `</details>` : "";
   $("games").innerHTML = gs.map(g => {
     const fin = g.final || [], ev = g.events || [];
-    const opts = `<option value="">–</option>` + fin.map(f => `<option value="${f.pid}">${esc(pname(f.pid))}</option>`).join("");
-    const lines = `<option value="">auto</option>` + Array.from({ length: nLines(g) }, (_, i) => `<option value="${i + 1}">${i + 1}:a</option>`).join("");
+    const sel = (a, cur, list, style, title = "") => `<select ${a} style="${style};padding:.15rem" title="${title}">` +
+      list.map(([v, l]) => `<option value="${v}"${String(v) === String(cur ?? "") ? " selected" : ""}>${esc(l)}</option>`).join("") + `</select>`;
+    const ppl = [["", "–"], ...fin.map(f => [f.pid, pnr(f.pid) + pname(f.pid)])];
+    const lns = [["", "femma"], ...Array.from({ length: nLines(g) }, (_, i) => [i + 1, (i + 1) + ":a"])];
+    const inp = (a, v, ph, w) => `<input ${a} value="${esc(v ?? "")}" placeholder="${ph}" style="width:${w};padding:.15rem">`;
+    // Samma kontroller för ny och befintlig händelse; ändringar sparas direkt.
+    const ctl = (a, e) => sel(a("t"), e.t, Object.entries(EV), "width:7.5rem") +
+      sel(a("p"), e.p, [[1, "P1"], [2, "P2"], [3, "P3"], [4, "FÖ"]], "width:4.2rem") + inp(a("time"), e.time, "mm:ss", "4.8rem") +
+      (e.t === "g" || e.t === "pen" ? sel(a("s"), e.s, ppl, "flex:1;min-width:7rem", e.t === "pen" ? "Utvisad" : "Målskytt") : "") +
+      (e.t === "gk" ? sel(a("s"), e.s, [["", "Tom bur"], ...fin.map(f => [f.pid, pnr(f.pid) + pname(f.pid)])], "flex:1;min-width:7rem", "In i mål") : "") +
+      (e.t === "g" ? sel(a("a"), e.a, ppl, "flex:1;min-width:7rem", "Assist") : "") +
+      (e.t === "pen" || e.t === "open" ? sel(a("min"), e.min || 2, PEN.map(([v, l]) => [v, l + (v == 25 ? "" : " min")]), "width:6rem") + inp(a("code"), e.code, "kod", "4rem") +
+        (e.t === "open" ? inp(a("nr"), e.nr, "nr", "3.5rem") : "") : "") +
+      (e.t === "g" || e.t === "ga" ? sel(a("sit"), e.sit, [["", "Jämnt"], ["PP", "PP"], ["BP", "BP"]], "width:5.5rem", "Spelsituation") +
+        sel(a("line"), e.line, lns, "width:5.5rem", "Femma på plan") : "") +
+      (e.t === "ga" ? sel(a("gk"), e.gk, [["", "MV auto"], ...goalies(g).map(id => [id, pname(id)])], "width:7rem", "Målvakt") : "") +
+      (e.t === "to" ? sel(a("side"), e.side, [["us", "Vi"], ["them", "Mot"]], "width:5rem") : "");
+    const onRow = e => (e.t === "g" || e.t === "ga") ? `<div style="margin:0 0 .3rem 1rem"><span class="muted">På plan:</span> ` +
+      (e.on || []).map(id => `<span class="chip" data-onrm="${e.id}|${id}">${who(id)} ✕</span>`).join("") +
+      `<select data-onadd="${e.id}" style="width:auto;display:inline-block;padding:.1rem"><option value="">+</option>${fin.filter(f => f.pos !== "MV" && !(e.on || []).includes(f.pid)).map(f => `<option value="${f.pid}">${who(f.pid)}</option>`).join("")}</select></div>` : "";
     const us = ev.filter(e => e.t === "g").length, them = ev.filter(e => e.t === "ga").length;
+    const per = [1, 2, 3, 4].map(p => [ev.filter(e => e.t === "g" && (e.p || 1) === p).length, ev.filter(e => e.t === "ga" && (e.p || 1) === p).length]);
+    const perTxt = per.filter((x, i) => i < 3 || x[0] + x[1]).map(x => x.join("–")).join(", ");
+    const gks = goalies(g), shotIn = (a, v) => `<td><input type="number" min="0" ${a} value="${v || ""}" style="width:3.6rem;padding:.15rem"></td>`;
+    const missG = (g.score?.us ?? 0) - us, missA = (g.score?.them ?? 0) - them;
     return `<article data-gid="${g.id}"><header class="row" style="justify-content:space-between"><span><b>${esc(g.name)}</b> <span class="muted">${esc(fmtWhen(g.start))}</span></span>` +
-      `<span class="row">Vi <input type="number" min="0" data-score="us" value="${g.score?.us ?? ""}" style="width:4rem"> – <input type="number" min="0" data-score="them" value="${g.score?.them ?? ""}" style="width:4rem"> Mot</span></header>` +
-      (g.score && (g.score.us !== us || g.score.them !== them) && ev.length ? `<p class="muted" style="color:#c0392b">Händelser ger ${us}–${them}, resultatet är ${g.score.us}–${g.score.them}.</p>` : "") +
-      `<table><tbody>${ev.map(e => `<tr><td class="small">${e.p ? e.p + ":" : ""}${esc(e.time || "")}</td><td>${
-        e.t === "g" ? `<b>Mål</b> ${esc(pname(e.s))}${e.a ? ` <span class="muted">(${esc(pname(e.a))})</span>` : ""}` :
-        e.t === "ga" ? `<span style="color:#c0392b">Insläppt</span>` : `Utvisning ${esc(pname(e.s))} ${e.min || 2} min`}${e.line ? ` <span class="muted">· femma ${e.line}</span>` : ""}</td>` +
-        `<td class="small"><a href="#" data-evdel="${e.id}" style="text-decoration:none;color:#c0392b">✕</a></td></tr>`).join("")}</tbody></table>` +
-      `<div class="row"><select name="t" style="width:8rem"><option value="g">Mål</option><option value="ga">Insläppt</option><option value="pen">Utvisning</option></select>` +
-      `<select name="p" style="width:4.5rem"><option>1</option><option>2</option><option>3</option></select><input name="time" placeholder="mm:ss" style="width:5.5rem">` +
-      `<select name="s" style="flex:1;min-width:8rem" title="Målskytt / utvisad">${opts}</select><select name="a" style="flex:1;min-width:8rem" title="Assist">${opts}</select>` +
-      `<select name="line" style="width:5.5rem" title="Femma på plan">${lines}</select><button data-evadd>+</button></div>` +
-      (g.final ? "" : `<p class="muted">Ingen fastställd uttagning.</p>`) + `</article>`;
-  }).join("") || `<p class="muted">Inga matcher än. Fastställ en uttagning under fliken Uttagning.</p>`;
+      `<span class="row"><button data-live="${g.id}">Live</button> Vi <input type="number" min="0" data-score="us" value="${g.score?.us ?? ""}" style="width:4rem"> – <input type="number" min="0" data-score="them" value="${g.score?.them ?? ""}" style="width:4rem"> Mot</span></header>` +
+      (ev.length ? `<p class="muted">Enligt händelser ${us}–${them} (${perTxt})` + (g.score && (missG || missA) ? ` <span style="color:#c0392b">· resultatet är ${g.score.us}–${g.score.them}</span>` : "") + `</p>` : "") +
+      (missG > 0 ? `<button class="outline" data-gfill="${g.id}">Lägg till ${missG} mål (från resultatet)</button> ` : "") +
+      (missA > 0 ? `<button class="outline" data-gafill="${g.id}">Lägg till ${missA} insläppta (från resultatet)</button>` : "") +
+      `<div class="row" style="margin:.3rem 0"><label>Periodlängd <input type="number" min="1" data-gmeta="plen" value="${g.plen || 15}" style="width:4rem;padding:.15rem"></label>` +
+        `<input data-gmeta="ref" value="${esc(g.ref || "")}" placeholder="Domare" style="flex:1;min-width:8rem;padding:.15rem"><input type="number" data-gmeta="spect" value="${esc(g.spect ?? "")}" placeholder="Publik" style="width:5rem;padding:.15rem"></div>` +
+      `<details><summary>Uppställning (${fin.length})</summary>${POS.map(x => fin.filter(f => f.pos === x).map(f => `<span class="chip" data-grm="${f.pid}">${x} ${who(f.pid)} ✕</span>`).join("")).join("")}` +
+        `<select data-gadd="${g.id}"><option value="">Lägg till spelare…</option>${sorted().filter(p => !fin.some(f => f.pid === p.id)).map(p => `<option value="${p.id}">${pnr(p.id)}${esc(p.name)}</option>`).join("")}</select></details>` +
+      `<details${(g.sf || []).some(Boolean) || Object.keys(g.sa || {}).length ? " open" : ""}><summary>Skott</summary><table><thead><tr><th></th><th>P1</th><th>P2</th><th>P3</th><th>FÖ</th></tr></thead><tbody>` +
+        `<tr><td>Vi</td>${[1, 2, 3, 4].map(p => shotIn(`data-sf="${g.id}|${p}"`, (g.sf || [])[p])).join("")}</tr>` +
+        [...gks, ...Object.keys(g.sa || {}).filter(k => !gks.includes(k))].map(id => `<tr><td>Mot · ${id === "_" ? "tom bur" : who(id)}</td>${[1, 2, 3, 4].map(p => shotIn(`data-sa="${g.id}|${id}|${p}"`, ((g.sa || {})[id] || [])[p])).join("")}</tr>`).join("") +
+        `</tbody></table></details>` +
+      ev.map(e => `<div class="row" style="margin:.2rem 0;${e.t === "ga" ? "border-left:3px solid #c0392b;padding-left:.3rem" : ""}">` +
+        ctl(n => `data-evf="${e.id}|${n}"`, e) + `<a href="#" data-evdel="${e.id}" style="text-decoration:none;color:#c0392b">✕</a></div>` + onRow(e)).join("") +
+      `<div class="row" style="margin-top:.5rem;padding-top:.4rem;border-top:1px dashed var(--pico-muted-border-color)">` +
+      ctl(n => `name="${n}"`, { ...evDraft, t: evDraft.t || "g" }) + `<button data-evadd>+</button></div>` +
+      (state.games?.includes(g) ? `<p style="text-align:right"><a href="#" data-gdel="${g.id}" class="muted">Ta bort matchen</a></p>` : "") + `</article>`;
+  }).join("") || `<p class="muted">Inga matcher än. Fastställ en uttagning under fliken Uttagning eller lägg till en spelad match ovan.</p>`;
 }
+// Utkast för ny händelse: typ, period och spelsituation ligger kvar mellan inmatningar.
+let evDraft = { t: "g", p: 1 };
+const evNum = new Set(["p", "line", "min"]);
+
+function protoChange(e) {
+  const t = e.target, art = t.closest("[data-gid]"), g = art && findGame(art.dataset.gid);
+  if (!g) { if (t.matches("[data-lonadd]") && t.value) { live.on.push(t.value); render(); } return; }
+  const d = t.dataset;
+  if (d.lonadd !== undefined) { if (t.value) live.on.push(t.value); return render(); }
+  if ("lclockset" in d) { const v = mmss(t.value); if (v != null) g.clock = { ...(g.clock || { p: 1, run: false }), base: Math.min(v, PLEN(g)), at: Date.now() }; return commit(); }
+  if (d.score) { g.score = { ...(g.score || {}), [d.score]: t.value === "" ? null : +t.value }; return commit(); }
+  if (d.gmeta) { g[d.gmeta] = d.gmeta === "ref" ? t.value : t.value === "" ? null : +t.value; return commit(); }
+  if (d.sf) { const p = +d.sf.split("|")[1]; (g.sf ||= [])[p] = +t.value || 0; return commit(); }
+  if (d.sa) { const [, id, p] = d.sa.split("|"); ((g.sa ||= {})[id] ||= [])[+p] = +t.value || 0; return commit(); }
+  if (d.gadd) { const p = state.players.find(x => x.id === t.value);
+    if (p) (g.final ||= []).push({ pid: p.id, name: p.name, pos: p.prim || "F", line: 0 }); return commit(); }
+  if (d.onadd) { const ev = g.events.find(x => x.id === d.onadd); if (t.value) (ev.on ||= []).push(t.value); return commit(); }
+  if (d.evf) {
+    const [id, k] = d.evf.split("|"), ev = g.events.find(x => x.id === id);
+    if (k === "time") { const s = mmss(t.value); t.value = s == null ? t.value.trim() : fmtT(s); }
+    ev[k] = evNum.has(k) ? +t.value || null : k === "time" || k === "code" || k === "nr" ? t.value.trim() : t.value || null;
+    if (k === "line") ev.on = ev.line ? lineOn(g, ev.line) : ev.on;
+    if (k === "t") {
+      if (ev.t !== "g") ev.a = null;
+      if (!["g", "pen", "gk"].includes(ev.t)) ev.s = null;
+      if (ev.t === "pen" || ev.t === "open") ev.min ||= 2; else delete ev.min;
+      if (ev.t !== "g" && ev.t !== "ga") { delete ev.sit; delete ev.line; delete ev.on; }
+    }
+    if (ev.a && ev.a === ev.s) ev.a = null;
+    if (k === "p" || k === "time") sortEv(g);
+    return commit();
+  }
+  if (t.name === "t") { evDraft.t = t.value; return render(); }
+}
+function protoClick(e) {
+  const t = e.target.closest("[data-live],[data-lclose],[data-lper],[data-lrun],[data-ladj],[data-lact],[data-lpick],[data-lcancel],[data-lline],[data-lon],[data-evadd],[data-evdel],[data-onrm],[data-grm],[data-gdel],[data-gfill],[data-gafill],[data-ibgame]");
+  if (!t) return;
+  const d = t.dataset, art = t.closest("[data-gid]"), g = art ? findGame(art.dataset.gid) : null;
+  if (t.tagName === "A") e.preventDefault();
+  if (d.ibgame) {
+    const m = state.ibMatches.find(x => String(x.id) === d.ibgame);
+    (state.games ||= []).push({ id: uid(), ibId: m.id, name: `${m.home} – ${m.away}`, start: m.start ? m.start.slice(0, 16) : "", final: [], events: [], ...(m.gh != null ? { score: ibScore(m) } : {}) });
+    return commit();
+  }
+  if (d.live) {
+    const lg = findGame(d.live); live.id = lg.id; live.step = null;
+    live.on = lineOn(lg, 1); navigator.wakeLock?.request("screen").catch(() => {});
+    render(); return window.scrollTo(0, $("live").offsetTop - 10);
+  }
+  if (!g) return;
+  const c = g.clock ||= { p: 1, base: 0, run: false, at: Date.now() };
+  const now = () => ({ p: c.p || 1, time: g.clock.run || g.clock.base ? fmtT(clockNow(g)) : "" });
+  if ("lclose" in d) { live.id = null; live.step = null; return render(); }
+  if (d.lper) { g.clock = { p: +d.lper, base: 0, run: false, at: Date.now() }; return commit(); }
+  if ("lrun" in d) { const n = clockNow(g); g.clock = { ...c, base: n, run: !c.run, at: Date.now() }; return commit(); }
+  if (d.ladj) { g.clock = { ...c, base: Math.max(0, clockNow(g) + +d.ladj), at: Date.now() }; return commit(); }
+  if (d.lline) { live.on = d.lline === "pp" ? (g.pp?.[0] || []).filter(Boolean) : d.lline === "bp" ? (g.bp?.[0] || []).filter(Boolean) : lineOn(g, +d.lline); return render(); }
+  if (d.lon) { live.on = live.on.filter(x => x !== d.lon); return render(); }
+  if ("lcancel" in d) { live.step = null; return render(); }
+  if (d.lact) {
+    const a = d.lact, base = now();
+    if (a === "sf" || a === "sf-") { (g.sf ||= [])[base.p] = Math.max(0, ((g.sf[base.p]) || 0) + (a === "sf" ? 1 : -1)); return commit(); }
+    if (a === "sa" || a === "sa-") { const k = gkAt(g, base) || "_", arr = ((g.sa ||= {})[k] ||= []); arr[base.p] = Math.max(0, (arr[base.p] || 0) + (a === "sa" ? 1 : -1)); return commit(); }
+    if (a === "ga") { live.last = addEvent(g, { t: "ga", ...base, on: [...live.on] }).id; return commit(); }
+    if (a === "tous" || a === "tothem") { addEvent(g, { t: "to", ...base, side: a === "tous" ? "us" : "them" }); return commit(); }
+    live.step = { stage: { g: "s", pen: "ps", open: "om", gk: "gk" }[a], ev: { ...base } };
+    return render();
+  }
+  if (d.lpick !== undefined && live.step) {
+    const st = live.step, v = d.lpick || null;
+    if (st.stage === "s") { st.ev.s = v; st.stage = "a"; return render(); }
+    if (st.stage === "a") addEvent(g, { t: "g", ...st.ev, a: v, on: [...live.on] });
+    if (st.stage === "ps") { st.ev.s = v; st.stage = "pm"; return render(); }
+    if (st.stage === "pm") addEvent(g, { t: "pen", ...st.ev, min: +v });
+    if (st.stage === "om") addEvent(g, { t: "open", ...st.ev, min: +v, nr: $("liveOppNr")?.value.trim() || "" });
+    if (st.stage === "gk") addEvent(g, { t: "gk", ...st.ev, s: v });
+    live.step = null; return commit();
+  }
+  if (d.evdel) { g.events = g.events.filter(x => x.id !== d.evdel); return commit(); }
+  if (d.onrm) { const [id, pid] = d.onrm.split("|"), ev = g.events.find(x => x.id === id); ev.on = (ev.on || []).filter(x => x !== pid); return commit(); }
+  if (d.grm) { g.final = g.final.filter(f => f.pid !== d.grm); return commit(); }
+  if (d.gdel) { if (confirm(`Ta bort ${g.name} med alla händelser?`)) { state.games = state.games.filter(x => x !== g); commit(); } return; }
+  if (d.gfill || d.gafill) {
+    const t2 = d.gfill ? "g" : "ga", n = (d.gfill ? g.score.us : g.score.them) - (g.events || []).filter(x => x.t === t2).length;
+    for (let i = 0; i < n; i++) addEvent(g, { t: t2, p: 1, time: "" });
+    return commit();
+  }
+  if ("evadd" in d) {
+    const v = n => art.querySelector(`[name=${n}]`)?.value || "", ty = v("t");
+    if ((ty === "g" || ty === "pen") && !v("s")) return alert("Välj spelare.");
+    const ev = { t: ty, p: +v("p") || 1, time: v("time").trim() };
+    if (ty === "g" || ty === "pen" || ty === "gk") ev.s = v("s") || null;
+    if (ty === "g") ev.a = v("a") && v("a") !== v("s") ? v("a") : null;
+    if (ty === "pen" || ty === "open") Object.assign(ev, { min: +v("min") || 2, code: v("code").trim() }, ty === "open" ? { nr: v("nr").trim() } : {});
+    if (ty === "g" || ty === "ga") Object.assign(ev, { sit: v("sit") || null, line: +v("line") || null, on: +v("line") ? lineOn(g, +v("line")) : [] }, ty === "ga" && v("gk") ? { gk: v("gk") } : {});
+    if (ty === "to") ev.side = v("side") || "us";
+    addEvent(g, ev);
+    evDraft = { t: ty, p: ev.p, sit: v("sit") || "" };
+    return commit();
+  }
+}
+document.addEventListener("change", protoChange);
+document.addEventListener("click", protoClick);
 
 // ---------- Statistik ----------
 function renderStats() {
-  const st = {}, pairs = {}, lines = {};
-  const get = id => st[id] ||= { id, gp: 0, g: 0, a: 0, pim: 0 };
+  const st = {}, pairs = {}, lines = {}, sits = { "": { f: 0, a: 0 }, PP: { f: 0, a: 0 }, BP: { f: 0, a: 0 } }, gk = {};
+  let ppChances = 0, bpChances = 0, sfT = 0, saT = 0;
+  const get = id => st[id] ||= { id, gp: 0, g: 0, a: 0, pim: 0, PP: 0, BP: 0, pm: 0 };
+  const gget = id => gk[id] ||= { id, gp: 0, sa: 0, ga: 0 };
   for (const g of allGames()) {
     for (const f of g.final || []) get(f.pid).gp++;
+    for (const id of goalies(g)) { const x = gget(id); x.gp++; x.sa += ((g.sa || {})[id] || []).reduce((a, b) => a + (+b || 0), 0); }
+    sfT += (g.sf || []).reduce((a, b) => a + (+b || 0), 0);
+    saT += Object.values(g.sa || {}).reduce((a, arr) => a + (arr || []).reduce((x, y) => x + (+y || 0), 0), 0);
     for (const e of g.events || []) {
-      if (e.t === "pen") { if (e.s) get(e.s).pim += +e.min || 2; continue; }
+      if (e.t === "pen") { if (e.s) get(e.s).pim += +e.min === 25 ? 25 : +e.min || 2; if (teamMin(e.min)) bpChances++; continue; }
+      if (e.t === "open") { if (teamMin(e.min)) ppChances++; continue; }
+      if (e.t !== "g" && e.t !== "ga") continue;
       const ln = e.line || (e.s ? lineOfIn(g, e.s) : "");
       if (ln) { lines[ln] ||= { f: 0, a: 0 }; lines[ln][e.t === "g" ? "f" : "a"]++; }
-      if (e.t !== "g") continue;
+      sits[e.sit || ""][e.t === "g" ? "f" : "a"]++;
+      // Plus/minus: inte plus för PP-mål och inte minus för insläppt i BP.
+      if (e.t === "g" && e.sit !== "PP") for (const id of e.on || []) get(id).pm++;
+      if (e.t === "ga" && e.sit !== "BP") for (const id of e.on || []) get(id).pm--;
+      if (e.t === "ga") { const k = e.gk || gkAt(g, e); if (k) gget(k).ga++; continue; }
       if (e.s) get(e.s).g++;
+      if (e.sit) for (const id of [e.s, e.a]) if (id) get(id)[e.sit]++;
       if (e.a) { get(e.a).a++; if (e.s) { const k = [e.a, e.s].join("→"); pairs[k] = (pairs[k] || 0) + 1; } }
     }
   }
+  const sign = n => n > 0 ? "+" + n : String(n);
   const rows = Object.values(st).sort((x, y) => (y.g + y.a) - (x.g + x.a) || y.g - x.g || pname(x.id).localeCompare(pname(y.id), "sv"));
-  $("statBody").innerHTML = rows.map(s => `<tr><td>${esc(pname(s.id))}</td><td>${s.gp}</td><td>${s.g}</td><td>${s.a}</td><td><b>${s.g + s.a}</b></td><td>${s.pim}</td></tr>`).join("") ||
-    `<tr><td colspan="6" class="muted">Ingen statistik än.</td></tr>`;
+  $("statBody").innerHTML = rows.map(s => `<tr><td>${esc(pname(s.id))}</td><td>${s.gp}</td><td>${s.g}</td><td>${s.a}</td><td><b>${s.g + s.a}</b></td><td>${s.PP}</td><td>${s.BP}</td><td>${s.pim}</td><td>${sign(s.pm)}</td></tr>`).join("") ||
+    `<tr><td colspan="9" class="muted">Ingen statistik än.</td></tr>`;
+  $("gkBody").innerHTML = Object.values(gk).map(x => `<tr><td>${esc(pname(x.id))}</td><td>${x.gp}</td><td>${x.sa}</td><td>${x.ga}</td><td>${x.sa ? Math.round((x.sa - x.ga) / x.sa * 100) : "–"}</td></tr>`).join("") ||
+    `<tr><td colspan="5" class="muted">Inga målvakter än.</td></tr>`;
+  $("sits").innerHTML = [["", "Jämnt"], ["PP", "Powerplay"], ["BP", "Boxplay"]]
+    .map(([k, n]) => `${n}: ${sits[k].f} gjorda, ${sits[k].a} insläppta`).join("<br>") +
+    `<br>PP-tillfällen (utvisningar mot): ${ppChances}${ppChances ? ` · ${Math.round(sits.PP.f / ppChances * 100)} % mål` : ""}` +
+    `<br>BP-tillfällen (egna utvisningar): ${bpChances}${bpChances ? ` · ${Math.round((1 - sits.BP.a / bpChances) * 100)} % utan insläppt` : ""}` +
+    `<br>Skott: ${sfT} vi – ${saT} mot`;
   $("pairs").innerHTML = Object.entries(pairs).sort((a, b) => b[1] - a[1])
     .map(([k, n]) => { const [a, s] = k.split("→"); return `${esc(pname(a))} → ${esc(pname(s))}: <b>${n}</b>`; }).join("<br>") || `<span class="muted">Inga assistmål än.</span>`;
-  $("lines").innerHTML = Object.entries(lines).sort().map(([l, v]) => `${l}:a femman: ${v.f} gjorda, ${v.a} insläppta (${v.f - v.a >= 0 ? "+" : ""}${v.f - v.a})`).join("<br>") ||
-    `<span class="muted">Inga mål med femma än.</span>`;
+  $("lines").innerHTML = Object.entries(lines).sort().map(([l, v]) => `${l}:a femman: ${v.f} gjorda, ${v.a} insläppta (${sign(v.f - v.a)})`).join("<br>") ||
+    `<span class="muted">Inga mål med femma än. Välj femma eller spelare på plan på målen.</span>`;
 }
 
 function femmor(l) {
@@ -560,7 +891,8 @@ function femmor(l) {
 function asText() {
   const r = select();
   return r.lineups.map(l => l.match.final ? `${l.match.name}\n  Målvakt: ` + l.match.final.filter(f => f.pos === "MV").map(f => pname(f.pid)).join(", ") + "\n" +
-    Array.from({ length: nLines(l.match) }, (_, i) => `  ${i + 1}:a  ` + ["B", "C", "F"].map(p => `${p}: ${l.match.final.filter(f => f.line === i + 1 && f.pos === p).map(f => pname(f.pid)).join(", ")}`).join("  ")).join("\n") :
+    Array.from({ length: nLines(l.match) }, (_, i) => `  ${i + 1}:a  ` + ["B", "C", "F"].map(p => `${p}: ${l.match.final.filter(f => f.line === i + 1 && f.pos === p).map(f => pname(f.pid)).join(", ")}`).join("  ")).join("\n") +
+    ["pp", "bp"].map(k => (l.match[k] || []).map(u => `\n  ${k.toUpperCase()}: ${u.filter(Boolean).map(pname).join(", ")}`).join("")).join("") :
     `${l.match.name}\n` + POS.filter(x => l.match.need[x] > 0).map(x =>
     `  ${POS_NAME[x]}: ` + l.slots.filter(y => y.pos === x).map(y => y.e.p.name).join(", ")).join("\n") +
     `\n  Femmor:\n` + femmor(l).map((f, i) => `    ${i + 1}:a  ` + ["B", "C", "F"].map(p => `${p}: ${f[p].map(y => y.e.p.name).join(", ")}`).join("  ")).join("\n")).join("\n\n") +
@@ -591,17 +923,17 @@ document.addEventListener("change", e => {
     const [mid, pid] = (t.dataset.fpos || t.dataset.fline).split("|");
     const f = state.matches.find(x => x.id === mid).final.find(x => x.pid === pid);
     if (t.dataset.fline) f.line = +t.value;
-    else { f.pos = t.value; f.line = t.value === "MV" ? 0 : f.line || 1; }
+    else { f.pos = t.value; f.line = t.value === "MV" ? 0 : f.line || 0; }
+    return commit();
+  }
+  if (t.dataset.spec) {
+    const [mid, k, u, i] = t.dataset.spec.split("|");
+    state.matches.find(x => x.id === mid)[k][+u][+i] = t.value || null;
     return commit();
   }
   if (t.dataset.faddsel) {
     const m = state.matches.find(x => x.id === t.dataset.faddsel), p = state.players.find(x => x.id === t.value);
-    if (p) m.final.push({ pid: p.id, name: p.name, pos: p.prim || "F", line: p.prim === "MV" ? 0 : nLines(m) });
-    return commit();
-  }
-  if (t.dataset.score) {
-    const g = findGame(t.closest("[data-gid]").dataset.gid);
-    g.score = { ...(g.score || {}), [t.dataset.score]: t.value === "" ? null : +t.value };
+    if (p) m.final.push({ pid: p.id, name: p.name, pos: p.prim || "F", line: 0 });
     return commit();
   }
   if (tr?.dataset.id) {
@@ -624,17 +956,13 @@ $("wWeek").oninput = e => { state.settings.wWeek = +e.target.value; commit(); };
 document.addEventListener("click", e => {
   const d = e.target.dataset || {};
   if (d.fix) { fixMatch(d.fix); return commit(); }
-  if (d.unfix) { if (confirm("Släppa den slutliga uttagningen och gå tillbaka till förslaget?")) { delete state.matches.find(x => x.id === d.unfix).final; commit(); } return; }
+  const lm = id => state.matches.find(x => x.id === id);
+  if (d.linesfix) { lm(d.linesfix).linesFixed = true; return commit(); }
+  if (d.linesedit) { lm(d.linesedit).linesFixed = false; return commit(); }
+  if (d.linesauto) { autoLines(lm(d.linesauto)); return commit(); }
+  if (d.specauto) { autoSpec(lm(d.specauto)); return commit(); }
+  if (d.unfix) { if (confirm("Släppa den slutliga uttagningen och gå tillbaka till förslaget?")) { const m = lm(d.unfix); delete m.final; delete m.linesFixed; commit(); } return; }
   if (d.frm) { e.preventDefault(); const [mid, pid] = d.frm.split("|"); const m = state.matches.find(x => x.id === mid); m.final = m.final.filter(f => f.pid !== pid); return commit(); }
-  if (e.target.matches("[data-evadd]")) {
-    const art = e.target.closest("[data-gid]"), g = findGame(art.dataset.gid), v = n => art.querySelector(`[name=${n}]`).value;
-    if (v("t") !== "ga" && !v("s")) return alert("Välj spelare.");
-    (g.events ||= []).push({ id: uid(), t: v("t"), p: +v("p"), time: v("time").trim(), s: v("s") || null, a: v("t") === "g" && v("a") !== v("s") ? v("a") || null : null,
-      line: +v("line") || null, ...(v("t") === "pen" ? { min: 2 } : {}) });
-    g.events.sort((x, y) => x.p - y.p || (x.time || "").localeCompare(y.time || ""));
-    return commit();
-  }
-  if (d.evdel) { e.preventDefault(); const g = findGame(e.target.closest("[data-gid]").dataset.gid); g.events = g.events.filter(x => x.id !== d.evdel); return commit(); }
   if (e.target.dataset?.out || e.target.dataset?.in) {
     e.preventDefault();
     const [mid, pid] = (e.target.dataset.out || e.target.dataset.in).split("|");
@@ -740,6 +1068,7 @@ function importInnebandy(data) {
   }
   state.ibMatches.sort((a, b) => (a.start || "9").localeCompare(b.start || "9"));
   state.ibTeam = data.Name || "";
+  for (const g of allGames()) { const ib = state.ibMatches.find(x => x.id === g.ibId); if (ib && ib.gh != null) g.score = ibScore(ib); }
   commit();
   return { players: n, matches: state.ibMatches.length };
 }
