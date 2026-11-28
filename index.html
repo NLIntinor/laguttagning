@@ -129,6 +129,8 @@
     <h3>Matchprotokoll</h3>
     <p class="muted">Fastställda matcher och spelade matcher från innebandy.se. Tryck <b>Live</b> för snabbinmatning på mobilen under match: klocka, femma på plan, mål, skott, utvisningar, MV-byten och timeouts. Spelsituation (PP/BP) räknas ut från utvisningarna.</p>
     <div id="ibPlayed"></div>
+    <div class="row"><label style="flex:1">Importera matchprotokoll (PDF från IBIS) <input type="file" id="filePdf" accept=".pdf"></label></div>
+    <p id="pdfMsg" class="muted"></p>
     <div id="live" hidden></div>
     <div id="games"></div>
   </section>
@@ -571,7 +573,7 @@ function lineOfIn(g, pid) { return (g.final || []).find(f => f.pid === pid)?.lin
 const ibScore = ib => { const home = norm(ib.home) === norm(state.ibTeam); return { us: home ? ib.gh : ib.ga, them: home ? ib.ga : ib.gh }; };
 const pnr = id => { const p = state.players.find(x => x.id === id); return p && p.nr != null && p.nr !== "" ? "#" + p.nr + " " : ""; };
 const who = id => id ? pnr(id) + esc(pname(id)) : "–";
-const PLEN = g => (+g.plen || 15) * 60;
+const PLEN = g => (+g.plen || 20) * 60;
 const mmss = s => { const v = String(s ?? "").trim(), d = v.match(/^(\d{1,2})(\d{2})$/); if (d) return +d[1] * 60 + +d[2];
   const m = v.match(/^(\d{1,3})(?:[:.](\d{1,2}))?$/); return m ? +m[1] * 60 + (+m[2] || 0) : null; };
 const fmtT = s => `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
@@ -713,7 +715,7 @@ function renderGames() {
       (ev.length ? `<p class="muted">Enligt händelser ${us}–${them} (${perTxt})` + (g.score && (missG || missA) ? ` <span style="color:#c0392b">· resultatet är ${g.score.us}–${g.score.them}</span>` : "") + `</p>` : "") +
       (missG > 0 ? `<button class="outline" data-gfill="${g.id}">Lägg till ${missG} mål (från resultatet)</button> ` : "") +
       (missA > 0 ? `<button class="outline" data-gafill="${g.id}">Lägg till ${missA} insläppta (från resultatet)</button>` : "") +
-      `<div class="row" style="margin:.3rem 0"><label>Periodlängd <input type="number" min="1" data-gmeta="plen" value="${g.plen || 15}" style="width:4rem;padding:.15rem"></label>` +
+      `<div class="row" style="margin:.3rem 0"><label>Periodlängd <input type="number" min="1" data-gmeta="plen" value="${g.plen || 20}" style="width:4rem;padding:.15rem"></label>` +
         `<input data-gmeta="ref" value="${esc(g.ref || "")}" placeholder="Domare" style="flex:1;min-width:8rem;padding:.15rem"><input type="number" data-gmeta="spect" value="${esc(g.spect ?? "")}" placeholder="Publik" style="width:5rem;padding:.15rem"></div>` +
       `<details><summary>Uppställning (${fin.length})</summary>${POS.map(x => fin.filter(f => f.pos === x).map(f => `<span class="chip" data-grm="${f.pid}">${x} ${who(f.pid)} ✕</span>`).join("")).join("")}` +
         `<select data-gadd="${g.id}"><option value="">Lägg till spelare…</option>${sorted().filter(p => !fin.some(f => f.pid === p.id)).map(p => `<option value="${p.id}">${pnr(p.id)}${esc(p.name)}</option>`).join("")}</select></details>` +
@@ -1018,10 +1020,13 @@ function importSquad(rows) {
 function importAttendance(rows) {
   let n = 0; const miss = [];
   for (const r of rows) {
-    const name = pick(r, "namn", "name", "spelare", "deltagare"); if (!name) continue;
+    // SportAdmin-export (Medlemsgrupper.xls): Förnamn/Efternamn, "%" = timmar, "%_1" = antal gånger. Ledarrader hoppas över.
+    const sa = pick(r, "förnamn") != null;
+    if (sa && String(pick(r, "deltagare ggr", "deltagare h") ?? "").trim() === "") continue;
+    const name = sa ? `${String(pick(r, "förnamn")).trim()} ${String(pick(r, "efternamn") ?? "").trim()}`.trim() : pick(r, "namn", "name", "spelare", "deltagare"); if (!name) continue;
     const p = state.players.find(x => norm(x.name) === norm(name));
     if (!p) { miss.push(name); continue; }
-    const t = num(pick(r, "totalt", "total", "närvaro", "narvaro")), w = num(pick(r, "vecka", "veckan", "week"));
+    const t = num(sa ? pick(r, "%_1", "%") : pick(r, "totalt", "total", "närvaro", "narvaro")), w = num(pick(r, "vecka", "veckan", "week"));
     if (t != null) p.total = t; if (w != null) p.week = w; n++;
   }
   commit(); return { updated: n, notFound: miss };
@@ -1079,9 +1084,102 @@ $("fileIb").onchange = async e => {
   e.target.value = "";
 };
 
+// ---------- Matchprotokoll (PDF från IBIS) ----------
+const PDFJS = "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/";
+async function pdfItems(buf) {
+  if (!window.pdfjsLib) await new Promise((ok, bad) => { const s = document.createElement("script"); s.src = PDFJS + "pdf.min.js"; s.onload = ok; s.onerror = () => bad(new Error("Kunde inte ladda pdf.js")); document.head.append(s); });
+  pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS + "pdf.worker.min.js";
+  const doc = await pdfjsLib.getDocument({ data: buf }).promise, out = [];
+  for (let n = 1; n <= doc.numPages; n++) for (const i of (await (await doc.getPage(n)).getTextContent()).items)
+    if (i.str.trim()) out.push({ x: i.transform[4], y: i.transform[5] - (n - 1) * 10000, s: i.str.trim() });
+  return out;
+}
+// Protokollet har tre kolumner: hemmalag (x < 280), bortalag (280–555) och händelser (x ≥ 555).
+function parseProtocol(items) {
+  const rows = list => { const r = []; for (const i of [...list].sort((a, b) => b.y - a.y || a.x - b.x)) { const last = r[r.length - 1]; if (last && Math.abs(last[0].y - i.y) < 4) last.push(i); else r.push([i]); } return r.map(x => x.sort((a, b) => a.x - b.x)); };
+  const find = (re, f = () => true) => items.find(i => re.test(i.s) && f(i));
+  const right = (re, dx = 200) => { const l = find(re); return l ? items.filter(i => i !== l && Math.abs(i.y - l.y) < 4 && i.x > l.x && i.x < l.x + dx).sort((a, b) => a.x - b.x).map(i => i.s).join(" ").trim() : ""; };
+  const cols = [[0, 280], [280, 555]], inCol = ([a, b]) => i => i.x >= a && i.x < b;
+  const side = c => {
+    const hdr = find(/^Spelare$/, inCol(c)); if (!hdr) throw new Error("Hittar ingen spelarlista i PDF:en");
+    const team = items.filter(i => inCol(c)(i) && i.y > hdr.y + 5 && i.y < hdr.y + 40).sort((a, b) => a.y - b.y)[0]?.s || "";
+    const stop = find(/^Ledare$/, inCol(c))?.y ?? -Infinity;
+    const players = rows(items.filter(i => inCol(c)(i) && i.y < hdr.y - 3 && i.y > stop + 3)).map(r => {
+      const t = r.map(i => i.s), nr = t.find(s => /^\d{1,3}$/.test(s));
+      const name = t.filter(s => s !== nr && !/^[MK]$/.test(s) && !/^\d{4}( \(\d+\))?$/.test(s)).join(" ");
+      return nr && name ? { nr: +nr, name, mv: t.includes("M"), capt: t.includes("K") } : null;
+    }).filter(Boolean);
+    return { team, players };
+  };
+  const per = find(/^Per$/, i => i.x >= 555), events = [];
+  if (per) {
+    const hdr = items.filter(i => Math.abs(i.y - per.y) < 4 && i.x >= 555).sort((a, b) => a.x - b.x);
+    for (const r of rows(items.filter(i => i.x >= 555 && i.y < per.y - 3))) {
+      const o = {}; for (const i of r) { const h = hdr.filter(h => h.x <= i.x + 3).pop(); if (h) o[h.s] = ((o[h.s] || "") + " " + i.s).trim(); }
+      if (!/^\d$/.test(o.Per || "") || !/^\d+:\d\d$/.test(o.Tid || "")) continue;
+      const nr = (o.Nr || "").match(/^([HB])\s*(\d*)$/), pass = (o.Pass || "").match(/^[HB]\s*(\d+)$/);
+      events.push({ p: +o.Per, time: o.Tid, side: nr ? nr[1] : "", nr: nr && nr[2] ? +nr[2] : null, goal: /\d+\s*-\s*\d+/.test(o["Mål"] || ""), pass: pass ? +pass[1] : null, pim: o.Utv || "", code: o.Kod || "" });
+    }
+  }
+  const sc = right(/^Resultat:$/).match(/(\d+)\s*-\s*(\d+)/), dt = find(/^\d{4}-\d\d-\d\d \d\d:\d\d$/), spect = right(/^Publik:$/, 100);
+  const home = side(cols[0]), away = side(cols[1]);
+  return { home, away, start: dt ? dt.s.replace(" ", "T") : "", score: sc ? [+sc[1], +sc[2]] : null, matchNr: right(/^Matchnummer:$/),
+    refs: [right(/^Domare 1:$/), right(/^Domare 2:$/)].filter(Boolean), spect: /^\d+$/.test(spect) ? +spect : null, events };
+}
+const pimMin = s => /\+/.test(s) ? 4 : /^\d+$/.test(s) ? +s : s ? 25 : 0;
+function importProtocol(pr) {
+  const known = s => state.players.filter(p => s.players.some(x => norm(x.name) === norm(p.name))).length;
+  const isUs = s => state.ibTeam && (norm(s.team).includes(norm(state.ibTeam)) || norm(state.ibTeam).includes(norm(s.team)));
+  const H = isUs(pr.home) || (!isUs(pr.away) && known(pr.home) > known(pr.away)), us = H ? "H" : "B", our = H ? pr.home : pr.away;
+  const day = pr.start.slice(0, 10), ib = (state.ibMatches || []).find(m => (m.start || "").slice(0, 10) === day && norm(m.home) === norm(pr.home.team));
+  let g = allGames().find(x => (pr.matchNr && x.pdfNr === pr.matchNr) || (ib && x.ibId === ib.id) || (x.start && x.start.slice(0, 16) === pr.start.slice(0, 16)));
+  if (!g) (state.games ||= []).push(g = { id: uid(), ...(ib ? { ibId: ib.id } : {}), name: `${pr.home.team} – ${pr.away.team}`, start: pr.start, final: [], events: [] });
+  g.pdfNr = pr.matchNr || g.pdfNr; g.final ||= []; g.events ||= [];
+  const byNr = {};
+  for (const x of our.players) {
+    let p = state.players.find(q => norm(q.name) === norm(x.name));
+    if (!p) { p = { id: uid(), name: x.name, nr: x.nr, prim: x.mv ? "MV" : "F", res: [], available: true }; state.players.push(p); }
+    if (p.nr == null || p.nr === "") p.nr = x.nr;
+    byNr[x.nr] = p.id;
+    const f = g.final.find(f => f.pid === p.id);
+    if (!f) g.final.push({ pid: p.id, name: p.name, pos: x.mv ? "MV" : p.prim && p.prim !== "MV" ? p.prim : "F", line: 0 });
+    else if (x.mv) f.pos = "MV";
+  }
+  const evs = pr.events.map(e => {
+    const ours = e.side === us, base = { p: e.p, time: e.time, src: "pdf" };
+    if (e.code === "101") return { ...base, t: "to", side: ours ? "us" : "them" };
+    if (e.goal) return ours ? { ...base, t: "g", s: byNr[e.nr] || null, a: byNr[e.pass] || null, ...(e.code ? { code: e.code } : {}) } : { ...base, t: "ga" };
+    if (e.pim) return ours ? { ...base, t: "pen", s: byNr[e.nr] || null, min: pimMin(e.pim), code: e.code } : { ...base, t: "open", nr: e.nr ? String(e.nr) : "", min: pimMin(e.pim), code: e.code };
+    return null;
+  }).filter(Boolean);
+  // Uppdatera befintliga händelser (samma typ, period och tid) så att på-plan och femma ligger kvar; ta bort tidlösa mål som fyllts i från resultatet.
+  const key = e => `${e.t}|${e.p || 1}|${e.time}`, keys = new Set(evs.map(key));
+  if (evs.some(e => e.t === "g" || e.t === "ga")) g.events = g.events.filter(e => !((e.t === "g" || e.t === "ga") && !e.time));
+  g.events = g.events.filter(e => e.src !== "pdf" || keys.has(key(e)));
+  let added = 0;
+  for (const e of [...evs.filter(e => e.t !== "g" && e.t !== "ga"), ...evs.filter(e => e.t === "g" || e.t === "ga")]) {
+    const old = g.events.find(x => key(x) === key(e));
+    if (old) Object.assign(old, e); else { addEvent(g, e); added++; }
+  }
+  sortEv(g);
+  if (pr.score) g.score = { us: H ? pr.score[0] : pr.score[1], them: H ? pr.score[1] : pr.score[0] };
+  if (pr.refs.length) g.ref = pr.refs.join(", ");
+  if (pr.spect != null) g.spect = pr.spect;
+  commit();
+  return { game: g, players: our.players.length, events: evs.length, added };
+}
+$("filePdf").onchange = async e => {
+  try {
+    const r = importProtocol(parseProtocol(await pdfItems(await e.target.files[0].arrayBuffer())));
+    $("pdfMsg").textContent = `${r.game.name}: ${r.players} spelare och ${r.events} händelser (${r.added} nya). Skott och på-plan finns inte i protokollet – fyll i dem i matchen.`;
+  } catch (err) { $("pdfMsg").textContent = "Fel: " + err.message; }
+  window.__pdfImports = (window.__pdfImports || 0) + 1;
+  e.target.value = "";
+};
+
 function setState(s) { if (!s || !Array.isArray(s.players)) throw new Error("Ogiltigt format"); state = s; commit(); }
 
-window.LagAPI = { getState: () => JSON.parse(JSON.stringify(state)), setState, importSquad, importAttendance, importInnebandy, select, asText };
+window.LagAPI = { getState: () => JSON.parse(JSON.stringify(state)), setState, importSquad, importAttendance, importInnebandy, parseProtocol, importProtocol, select, asText };
 
 $("cfgBtn").onclick = async () => {
   const repo = $("cfgRepo").value.trim(), token = $("cfgToken").value.trim(), pw = $("cfgPw").value;
