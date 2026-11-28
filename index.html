@@ -57,6 +57,8 @@
     <button data-tab="narvaro">2. Närvaro</button>
     <button data-tab="matcher">3. Matcher</button>
     <button data-tab="uttag">4. Uttagning</button>
+    <button data-tab="resultat">5. Resultat</button>
+    <button data-tab="statistik">6. Statistik</button>
     <button data-tab="data">Import/Export</button>
   </div>
 
@@ -113,6 +115,21 @@
     <div id="result" class="grid-matches"></div>
     <h4>Ej uttagna</h4>
     <div id="bench"></div>
+  </section>
+
+  <section id="tab-resultat">
+    <h3>Resultat</h3>
+    <p class="muted">Matcher med fastställd uttagning visas här. Individuell statistik är inte publik i pantamera-serierna på innebandy.se, så mål, assist och utvisningar matas in här. Slutresultat hämtas vid innebandy.se-import.</p>
+    <div id="games"></div>
+  </section>
+
+  <section id="tab-statistik">
+    <h3>Poängliga</h3>
+    <table><thead><tr><th>Spelare</th><th class="small">M</th><th class="small">Mål</th><th class="small">Ass</th><th class="small">Poäng</th><th class="small">Utv</th></tr></thead><tbody id="statBody"></tbody></table>
+    <h4>Producerat tillsammans (mål + assist)</h4>
+    <div id="pairs"></div>
+    <h4>Femmor</h4>
+    <div id="lines"></div>
   </section>
 
   <section id="tab-data">
@@ -292,7 +309,14 @@ function select() {
   const clash = (a, b) => !!a.start && !!b.start && Math.abs(new Date(a.start) - new Date(b.start)) < 60 * 60000;
   const lineups = state.matches.map(m => ({ match: m, slots: [] }));
   pool.forEach(e => e.ms = []);
-  const canPlay = (l, e) => e.used < maxPer && !(l.match.out || []).includes(e.p.id) && !e.ms.some(m => m === l.match || clash(m, l.match));
+  // Fastställda matcher är låsta: deras spelare räknas som använda.
+  for (const l of lineups) for (const f of l.match.final || []) {
+    const p = state.players.find(x => x.id === f.pid); if (!p) continue;
+    let e = pool.find(x => x.p === p);
+    if (!e) e = { p, s: score(p), used: 0, ms: [] };
+    e.used++; e.ms.push(l.match); l.slots.push({ e, pos: f.pos, kind: p.prim === f.pos ? 0 : 1, line: f.line });
+  }
+  const canPlay = (l, e) => !l.match.final && e.used < maxPer && !(l.match.out || []).includes(e.p.id) && !e.ms.some(m => m === l.match || clash(m, l.match));
 
   // Steg 1: alla får en match (primär först, sedan reserv), jämnt fördelat mellan matcherna.
   const primary = (e, pos) => e.p.prim === pos;
@@ -322,7 +346,7 @@ function select() {
   // Fyll en saknad position: direkt från poolen, annars genom att flytta en spelare i matchen
   // till en position hon kan (primär/reserv) och fylla hennes gamla plats, i flera led.
   const can = (e, pos) => e.p.prim === pos || (e.p.res || []).includes(pos);
-  const open = (l, pos) => (l.match.need[pos] || 0) - l.slots.filter(x => x.pos === pos).length;
+  const open = (l, pos) => l.match.final ? 0 : (l.match.need[pos] || 0) - l.slots.filter(x => x.pos === pos).length;
   const tryFill = (l, pos, seen, from) => {
     const cand = from.filter(e => canPlay(l, e) && can(e, pos))
       .sort((a, b) => a.used - b.used || (b.p.prim === pos) - (a.p.prim === pos) || b.s - a.s)[0];
@@ -414,8 +438,9 @@ function render() {
   const isOut = (l, e) => (l.match.out || []).includes(e.p.id);
   const outBtn = (l, e) => ` <a href="#" data-out="${l.match.id}|${e.p.id}" title="Kan inte vara med i denna match" style="text-decoration:none;color:#c0392b">✕</a>`;
   $("result").innerHTML = r.lineups.map(l => {
+    if (l.match.final) return finalView(l.match);
     const total = POS.reduce((a, x) => a + (l.match.need[x] || 0), 0);
-    return `<article><header><b>${esc(l.match.name)}</b> <span class="muted">${l.match.start ? esc(fmtWhen(l.match.start)) + " · " : ""}${l.slots.length}/${total}</span></header>
+    return `<article><header class="row" style="justify-content:space-between"><span><b>${esc(l.match.name)}</b> <span class="muted">${l.match.start ? esc(fmtWhen(l.match.start)) + " · " : ""}${l.slots.length}/${total} · förslag</span></span><button class="outline" data-fix="${l.match.id}">Fastställ</button></header>
       ${POS.map(x => {
         const list = l.slots.filter(y => y.pos === x);
         const miss = (l.match.need[x] || 0) - list.length;
@@ -439,6 +464,85 @@ function render() {
   }).join("");
   $("bench").innerHTML = (r.bench.map(e => `${posTag(e.p.prim)} ${esc(e.p.name)} <span class="muted">· ${Math.round(e.s * 100)}</span>`).join("<br>") || `<span class="muted">Alla tillgängliga är uttagna.</span>`) +
     (r.unavailable.length ? `<p class="muted">Kan inte spela: ${r.unavailable.map(p => esc(p.name)).join(", ")}</p>` : "");
+  renderGames(); renderStats();
+}
+
+// ---------- Slutlig uttagning ----------
+const pname = id => state.players.find(p => p.id === id)?.name ||
+  allGames().flatMap(g => g.final || []).find(f => f.pid === id)?.name || "?";
+const nLines = m => Math.max(1, ...(m.final || []).map(f => f.line || 0));
+function finalView(m) {
+  const n = nLines(m), opt = (v, cur, lbl) => `<option value="${v}"${v === cur ? " selected" : ""}>${lbl}</option>`;
+  const row = f => `<div class="row" style="margin:.15rem 0">${posTag(f.pos)} <span style="flex:1">${esc(pname(f.pid))}</span>` +
+    `<select data-fpos="${m.id}|${f.pid}" style="width:4.5rem;padding:.1rem">${POS.map(p => opt(p, f.pos, p)).join("")}</select>` +
+    (f.pos === "MV" ? "" : `<select data-fline="${m.id}|${f.pid}" style="width:4.5rem;padding:.1rem">${Array.from({ length: n + 1 }, (_, i) => opt(i + 1, f.line, (i + 1) + ":a")).join("")}</select>`) +
+    `<a href="#" data-frm="${m.id}|${f.pid}" style="text-decoration:none;color:#c0392b">✕</a></div>`;
+  const fin = m.final, free = sorted().filter(p => !fin.some(f => f.pid === p.id));
+  return `<article style="border:2px solid var(--pico-primary)"><header class="row" style="justify-content:space-between"><span><b>${esc(m.name)}</b> <span class="muted">${m.start ? esc(fmtWhen(m.start)) + " · " : ""}${fin.length} spelare · slutlig</span></span>` +
+    `<button class="outline secondary" data-unfix="${m.id}">Tillbaka till förslag</button></header>` +
+    `<b>Målvakt</b>` + fin.filter(f => f.pos === "MV").map(row).join("") +
+    Array.from({ length: n }, (_, i) => `<b>${i + 1}:a femman</b>` + fin.filter(f => f.pos !== "MV" && f.line === i + 1)
+      .sort((a, b) => "BCF".indexOf(a.pos) - "BCF".indexOf(b.pos)).map(row).join("")).join("") +
+    `<footer class="row"><select data-faddsel="${m.id}" style="flex:1"><option value="">Lägg till spelare…</option>${free.map(p => `<option value="${p.id}">${esc(p.name)}${p.available === false ? " (kan ej)" : ""}</option>`).join("")}</select></footer></article>`;
+}
+function fixMatch(mid) {
+  const l = select().lineups.find(x => x.match.id === mid);
+  const fs = femmor(l), lineOf = y => fs.findIndex(f => ["B", "C", "F"].some(p => f[p].includes(y))) + 1;
+  l.match.final = l.slots.map(y => ({ pid: y.e.p.id, name: y.e.p.name, pos: y.pos, line: y.pos === "MV" ? 0 : lineOf(y) }));
+}
+
+// ---------- Resultat ----------
+const allGames = () => [...(state.games || []), ...state.matches.filter(m => m.final)];
+const findGame = id => allGames().find(g => g.id === id);
+function lineOfIn(g, pid) { return (g.final || []).find(f => f.pid === pid)?.line || ""; }
+function renderGames() {
+  const gs = allGames().sort((a, b) => (b.start || "").localeCompare(a.start || ""));
+  for (const g of gs) if (g.ibId && !g.score) {
+    const ib = (state.ibMatches || []).find(x => x.id === g.ibId);
+    if (ib && ib.gh != null) { const home = norm(ib.home) === norm(state.ibTeam); g.score = { us: home ? ib.gh : ib.ga, them: home ? ib.ga : ib.gh }; }
+  }
+  $("games").innerHTML = gs.map(g => {
+    const fin = g.final || [], ev = g.events || [];
+    const opts = `<option value="">–</option>` + fin.map(f => `<option value="${f.pid}">${esc(pname(f.pid))}</option>`).join("");
+    const lines = `<option value="">auto</option>` + Array.from({ length: nLines(g) }, (_, i) => `<option value="${i + 1}">${i + 1}:a</option>`).join("");
+    const us = ev.filter(e => e.t === "g").length, them = ev.filter(e => e.t === "ga").length;
+    return `<article data-gid="${g.id}"><header class="row" style="justify-content:space-between"><span><b>${esc(g.name)}</b> <span class="muted">${esc(fmtWhen(g.start))}</span></span>` +
+      `<span class="row">Vi <input type="number" min="0" data-score="us" value="${g.score?.us ?? ""}" style="width:4rem"> – <input type="number" min="0" data-score="them" value="${g.score?.them ?? ""}" style="width:4rem"> Mot</span></header>` +
+      (g.score && (g.score.us !== us || g.score.them !== them) && ev.length ? `<p class="muted" style="color:#c0392b">Händelser ger ${us}–${them}, resultatet är ${g.score.us}–${g.score.them}.</p>` : "") +
+      `<table><tbody>${ev.map(e => `<tr><td class="small">${e.p ? e.p + ":" : ""}${esc(e.time || "")}</td><td>${
+        e.t === "g" ? `<b>Mål</b> ${esc(pname(e.s))}${e.a ? ` <span class="muted">(${esc(pname(e.a))})</span>` : ""}` :
+        e.t === "ga" ? `<span style="color:#c0392b">Insläppt</span>` : `Utvisning ${esc(pname(e.s))} ${e.min || 2} min`}${e.line ? ` <span class="muted">· femma ${e.line}</span>` : ""}</td>` +
+        `<td class="small"><a href="#" data-evdel="${e.id}" style="text-decoration:none;color:#c0392b">✕</a></td></tr>`).join("")}</tbody></table>` +
+      `<div class="row"><select name="t" style="width:8rem"><option value="g">Mål</option><option value="ga">Insläppt</option><option value="pen">Utvisning</option></select>` +
+      `<select name="p" style="width:4.5rem"><option>1</option><option>2</option><option>3</option></select><input name="time" placeholder="mm:ss" style="width:5.5rem">` +
+      `<select name="s" style="flex:1;min-width:8rem" title="Målskytt / utvisad">${opts}</select><select name="a" style="flex:1;min-width:8rem" title="Assist">${opts}</select>` +
+      `<select name="line" style="width:5.5rem" title="Femma på plan">${lines}</select><button data-evadd>+</button></div>` +
+      (g.final ? "" : `<p class="muted">Ingen fastställd uttagning.</p>`) + `</article>`;
+  }).join("") || `<p class="muted">Inga matcher än. Fastställ en uttagning under fliken Uttagning.</p>`;
+}
+
+// ---------- Statistik ----------
+function renderStats() {
+  const st = {}, pairs = {}, lines = {};
+  const get = id => st[id] ||= { id, gp: 0, g: 0, a: 0, pim: 0 };
+  for (const g of allGames()) {
+    for (const f of g.final || []) get(f.pid).gp++;
+    for (const e of g.events || []) {
+      if (e.t === "pen") { if (e.s) get(e.s).pim += +e.min || 2; continue; }
+      const ln = e.line || (e.s ? lineOfIn(g, e.s) : "");
+      if (ln) { lines[ln] ||= { f: 0, a: 0 }; lines[ln][e.t === "g" ? "f" : "a"]++; }
+      if (e.t !== "g") continue;
+      if (e.s) get(e.s).g++;
+      if (e.a) { get(e.a).a++; if (e.s) { const k = [e.a, e.s].join("→"); pairs[k] = (pairs[k] || 0) + 1; } }
+    }
+  }
+  const rows = Object.values(st).sort((x, y) => (y.g + y.a) - (x.g + x.a) || y.g - x.g || pname(x.id).localeCompare(pname(y.id), "sv"));
+  $("statBody").innerHTML = rows.map(s => `<tr><td>${esc(pname(s.id))}</td><td>${s.gp}</td><td>${s.g}</td><td>${s.a}</td><td><b>${s.g + s.a}</b></td><td>${s.pim}</td></tr>`).join("") ||
+    `<tr><td colspan="6" class="muted">Ingen statistik än.</td></tr>`;
+  $("pairs").innerHTML = Object.entries(pairs).sort((a, b) => b[1] - a[1])
+    .map(([k, n]) => { const [a, s] = k.split("→"); return `${esc(pname(a))} → ${esc(pname(s))}: <b>${n}</b>`; }).join("<br>") || `<span class="muted">Inga assistmål än.</span>`;
+  $("lines").innerHTML = Object.entries(lines).sort().map(([l, v]) => `${l}:a femman: ${v.f} gjorda, ${v.a} insläppta (${v.f - v.a >= 0 ? "+" : ""}${v.f - v.a})`).join("<br>") ||
+    `<span class="muted">Inga mål med femma än.</span>`;
 }
 
 function femmor(l) {
@@ -455,7 +559,9 @@ function femmor(l) {
 
 function asText() {
   const r = select();
-  return r.lineups.map(l => `${l.match.name}\n` + POS.filter(x => l.match.need[x] > 0).map(x =>
+  return r.lineups.map(l => l.match.final ? `${l.match.name}\n  Målvakt: ` + l.match.final.filter(f => f.pos === "MV").map(f => pname(f.pid)).join(", ") + "\n" +
+    Array.from({ length: nLines(l.match) }, (_, i) => `  ${i + 1}:a  ` + ["B", "C", "F"].map(p => `${p}: ${l.match.final.filter(f => f.line === i + 1 && f.pos === p).map(f => pname(f.pid)).join(", ")}`).join("  ")).join("\n") :
+    `${l.match.name}\n` + POS.filter(x => l.match.need[x] > 0).map(x =>
     `  ${POS_NAME[x]}: ` + l.slots.filter(y => y.pos === x).map(y => y.e.p.name).join(", ")).join("\n") +
     `\n  Femmor:\n` + femmor(l).map((f, i) => `    ${i + 1}:a  ` + ["B", "C", "F"].map(p => `${p}: ${f[p].map(y => y.e.p.name).join(", ")}`).join("  ")).join("\n")).join("\n\n") +
     (r.bench.length ? `\n\nEj uttagna: ${r.bench.map(e => e.p.name).join(", ")}` : "");
@@ -481,6 +587,23 @@ $("addForm").onsubmit = e => {
 const byId = el => state.players.find(p => p.id === el.closest("tr").dataset.id);
 document.addEventListener("change", e => {
   const t = e.target, tr = t.closest("tr");
+  if (t.dataset.fpos || t.dataset.fline) {
+    const [mid, pid] = (t.dataset.fpos || t.dataset.fline).split("|");
+    const f = state.matches.find(x => x.id === mid).final.find(x => x.pid === pid);
+    if (t.dataset.fline) f.line = +t.value;
+    else { f.pos = t.value; f.line = t.value === "MV" ? 0 : f.line || 1; }
+    return commit();
+  }
+  if (t.dataset.faddsel) {
+    const m = state.matches.find(x => x.id === t.dataset.faddsel), p = state.players.find(x => x.id === t.value);
+    if (p) m.final.push({ pid: p.id, name: p.name, pos: p.prim || "F", line: p.prim === "MV" ? 0 : nLines(m) });
+    return commit();
+  }
+  if (t.dataset.score) {
+    const g = findGame(t.closest("[data-gid]").dataset.gid);
+    g.score = { ...(g.score || {}), [t.dataset.score]: t.value === "" ? null : +t.value };
+    return commit();
+  }
   if (tr?.dataset.id) {
     const p = byId(t);
     if (t.dataset.res) { p.res = POS.filter(x => x === t.dataset.res ? t.checked : (p.res || []).includes(x)); }
@@ -499,6 +622,19 @@ document.addEventListener("change", e => {
 });
 $("wWeek").oninput = e => { state.settings.wWeek = +e.target.value; commit(); };
 document.addEventListener("click", e => {
+  const d = e.target.dataset || {};
+  if (d.fix) { fixMatch(d.fix); return commit(); }
+  if (d.unfix) { if (confirm("Släppa den slutliga uttagningen och gå tillbaka till förslaget?")) { delete state.matches.find(x => x.id === d.unfix).final; commit(); } return; }
+  if (d.frm) { e.preventDefault(); const [mid, pid] = d.frm.split("|"); const m = state.matches.find(x => x.id === mid); m.final = m.final.filter(f => f.pid !== pid); return commit(); }
+  if (e.target.matches("[data-evadd]")) {
+    const art = e.target.closest("[data-gid]"), g = findGame(art.dataset.gid), v = n => art.querySelector(`[name=${n}]`).value;
+    if (v("t") !== "ga" && !v("s")) return alert("Välj spelare.");
+    (g.events ||= []).push({ id: uid(), t: v("t"), p: +v("p"), time: v("time").trim(), s: v("s") || null, a: v("t") === "g" && v("a") !== v("s") ? v("a") || null : null,
+      line: +v("line") || null, ...(v("t") === "pen" ? { min: 2 } : {}) });
+    g.events.sort((x, y) => x.p - y.p || (x.time || "").localeCompare(y.time || ""));
+    return commit();
+  }
+  if (d.evdel) { e.preventDefault(); const g = findGame(e.target.closest("[data-gid]").dataset.gid); g.events = g.events.filter(x => x.id !== d.evdel); return commit(); }
   if (e.target.dataset?.out || e.target.dataset?.in) {
     e.preventDefault();
     const [mid, pid] = (e.target.dataset.out || e.target.dataset.in).split("|");
@@ -515,7 +651,11 @@ document.addEventListener("click", e => {
     commit();
   }
   if (e.target.matches("[data-del]")) { const p = byId(e.target); if (confirm(`Ta bort ${p.name}?`)) { state.players = state.players.filter(x => x !== p); commit(); } }
-  if (e.target.matches("[data-mdel]")) { state.matches = state.matches.filter(m => m.id !== e.target.closest("tr").dataset.mid); commit(); }
+  if (e.target.matches("[data-mdel]")) {
+    const m = state.matches.find(x => x.id === e.target.closest("tr").dataset.mid);
+    if (m.final) (state.games ||= []).push(m); // spelade matcher sparas för resultat och statistik
+    state.matches = state.matches.filter(x => x !== m); commit();
+  }
 });
 document.addEventListener("click", e => {
   const id = e.target.dataset?.ibadd; if (!id) return;
@@ -595,7 +735,8 @@ function importInnebandy(data) {
   state.ibMatches = [];
   for (const c of data.Competitions || []) for (const m of c.Matches || []) {
     const start = m.MatchDateTime && !m.MatchDateTime.startsWith("0001") ? m.MatchDateTime : null;
-    state.ibMatches.push({ id: m.MatchID, start, home: m.HomeTeam || "", away: m.AwayTeam || "", venue: m.Venue || m.MainVenue || "", comp: c.Name || m.CompetitionName || "" });
+    state.ibMatches.push({ id: m.MatchID, start, home: m.HomeTeam || "", away: m.AwayTeam || "", venue: m.Venue || m.MainVenue || "", comp: c.Name || m.CompetitionName || "",
+      gh: m.GoalsHomeTeam ?? null, ga: m.GoalsAwayTeam ?? null });
   }
   state.ibMatches.sort((a, b) => (a.start || "9").localeCompare(b.start || "9"));
   state.ibTeam = data.Name || "";
