@@ -1018,17 +1018,20 @@ function importSquad(rows) {
   commit(); return n;
 }
 function importAttendance(rows) {
-  let n = 0; const miss = [];
+  let n = 0, possible = 0, best = 0; const miss = [];
   for (const r of rows) {
-    // SportAdmin-export (Medlemsgrupper.xls): Förnamn/Efternamn, "%" = timmar, "%_1" = antal gånger. Ledarrader hoppas över.
+    // SportAdmin-export (Medlemsgrupper.xls): Förnamn/Efternamn, "Totalt ggr" = antal tillfällen, "%_1" = andel av tillfällena.
+    // Möjliga tillfällen = ggr / andel på raden med flest tillfällen (minst avrundningsfel; även ledarrader räknas). Ledarrader hoppas sedan över.
     const sa = pick(r, "förnamn") != null;
+    if (sa) { const g = num(pick(r, "totalt ggr")), pc = num(pick(r, "%_1")); if (g > best && pc) { best = g; possible = Math.round(g / (pc / 100)); } }
     if (sa && String(pick(r, "deltagare ggr", "deltagare h") ?? "").trim() === "") continue;
     const name = sa ? `${String(pick(r, "förnamn")).trim()} ${String(pick(r, "efternamn") ?? "").trim()}`.trim() : pick(r, "namn", "name", "spelare", "deltagare"); if (!name) continue;
     const p = state.players.find(x => norm(x.name) === norm(name));
     if (!p) { miss.push(name); continue; }
-    const t = num(sa ? pick(r, "%_1", "%") : pick(r, "totalt", "total", "närvaro", "narvaro")), w = num(pick(r, "vecka", "veckan", "week"));
+    const t = num(sa ? pick(r, "deltagare ggr") : pick(r, "totalt", "total", "närvaro", "narvaro")), w = num(pick(r, "vecka", "veckan", "week"));
     if (t != null) p.total = t; if (w != null) p.week = w; n++;
   }
+  if (possible) state.settings.maxTotal = possible;
   commit(); return { updated: n, notFound: miss };
 }
 function readSheet(file) {
