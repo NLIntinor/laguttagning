@@ -1187,9 +1187,10 @@ function importProtocol(pr) {
   const like = (a, b) => { a = norm(a); b = norm(b); if (!a || !b) return false; if (a.includes(b) || b.includes(a)) return true;
     const w = s => s.split(/[^a-zåäö0-9]+/).filter(x => x.length > 2), wb = w(b); return w(a).filter(x => wb.includes(x)).length >= 2; };
   const day = pr.start.slice(0, 10), ibs = state.ibMatches || [];
+  const tdiff = m => Math.abs(new Date(m.start) - new Date(pr.start)) || 0;
   const ib = (pr.matchNr && ibs.find(m => m.matchNo && m.matchNo === pr.matchNr)) ||
-    ibs.find(m => (m.start || "").slice(0, 10) === day && like(m.home, pr.home.team) && like(m.away, pr.away.team)) ||
-    ibs.find(m => (m.start || "").slice(0, 10) === day && (like(m.home, pr.home.team) || like(m.away, pr.away.team)));
+    ibs.filter(m => (m.start || "").slice(0, 10) === day).map(m => ({ m, s: like(m.home, pr.home.team) + like(m.away, pr.away.team) }))
+      .filter(x => x.s).sort((a, b) => b.s - a.s || tdiff(a.m) - tdiff(b.m))[0]?.m;
   const same = x => (pr.matchNr && x.pdfNr === pr.matchNr) || (ib && x.ibId === ib.id) || (x.start && x.start.slice(0, 16) === pr.start.slice(0, 16));
   let g = allGames().find(same) || state.matches.find(same);
   if (!g) (state.games ||= []).push(g = { id: uid(), name: ib ? `${ib.home} – ${ib.away}` : `${pr.home.team} – ${pr.away.team}`, start: ib?.start ? ib.start.slice(0, 16) : pr.start, final: [], events: [] });
