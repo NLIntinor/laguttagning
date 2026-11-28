@@ -137,9 +137,9 @@
 
   <section id="tab-statistik">
     <h3>Poängliga</h3>
-    <table><thead><tr><th>Spelare</th><th class="small">M</th><th class="small">Mål</th><th class="small">Ass</th><th class="small">Poäng</th><th class="small" title="Poäng i powerplay">PP</th><th class="small" title="Poäng i boxplay">BP</th><th class="small">Utv</th><th class="small">+/-</th></tr></thead><tbody id="statBody"></tbody></table>
+    <table><thead><tr><th data-sk="stat|name">Spelare</th><th data-sk="stat|gp" class="small">M</th><th data-sk="stat|g" class="small">Mål</th><th data-sk="stat|a" class="small">Ass</th><th data-sk="stat|pts" class="small">Poäng</th><th data-sk="stat|PP" class="small" title="Poäng i powerplay">PP</th><th data-sk="stat|BP" class="small" title="Poäng i boxplay">BP</th><th data-sk="stat|pim" class="small">Utv</th><th data-sk="stat|pm" class="small">+/-</th></tr></thead><tbody id="statBody"></tbody></table>
     <h4>Målvakter</h4>
-    <table><thead><tr><th>Målvakt</th><th class="small">M</th><th class="small">Skott mot</th><th class="small">Insläppta</th><th class="small">Räddn %</th></tr></thead><tbody id="gkBody"></tbody></table>
+    <table><thead><tr><th data-sk="gk|name">Målvakt</th><th data-sk="gk|gp" class="small">M</th><th data-sk="gk|sa" class="small">Skott mot</th><th data-sk="gk|ga" class="small">Insläppta</th><th data-sk="gk|sv" class="small">Räddn %</th></tr></thead><tbody id="gkBody"></tbody></table>
     <h4>Lag i spelsituationer</h4>
     <div id="sits"></div>
     <h4>Producerat tillsammans (mål + assist)</h4>
@@ -578,7 +578,20 @@ const mmss = s => { const v = String(s ?? "").trim(), d = v.match(/^(\d{1,2})(\d
   const m = v.match(/^(\d{1,3})(?:[:.](\d{1,2}))?$/); return m ? +m[1] * 60 + (+m[2] || 0) : null; };
 const fmtT = s => `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 const tAbs = (g, e) => ((+e.p || 1) - 1) * PLEN(g) + (mmss(e.time) ?? PLEN(g) - 1);
-const sortEv = g => (g.events || []).sort((x, y) => tAbs(g, x) - tAbs(g, y));
+const sortEv = g => { (g.events || []).sort((x, y) => tAbs(g, x) - tAbs(g, y)); resit(g); return g.events; };
+// Räkna om spelsituation på mål med tid, utom de som satts manuellt.
+function resit(g) {
+  for (const e of g.events || []) if ((e.t === "g" || e.t === "ga") && e.time && !e.sitMan) e.sit = sitAt(g, tAbs(g, e)) || null;
+}
+// Utvisning i minuter från Utv-kolumnen (2, U2, 2+2, U5, 10, MS, TM, LM, GM) eller koden (2xx, 301, 4xx, 6xx).
+function pimFor(utv, code) {
+  const u = String(utv || "").toUpperCase().replace(/\s/g, "").replace(/^U(?=\d)/, "");
+  if (/^(MS|TM|LM|GM)$/.test(u)) return 25;
+  if (u === "2+2" || u === "4") return 4;
+  if (/^(2|5|10)$/.test(u)) return +u;
+  const c = +code;
+  return c >= 300 && c < 400 ? 10 : c >= 400 && c < 500 ? 4 : c >= 600 && c < 700 ? 25 : 2;
+}
 const EV = { g: "Mål", ga: "Insläppt", pen: "Utv vi", open: "Utv mot", gk: "MV-byte", to: "Timeout" };
 const PEN = [[2, "2"], [4, "2+2"], [5, "5"], [10, "10"], [25, "MS"]];
 const penLbl = m => (PEN.find(x => x[0] == m) || [0, m])[1] + (m == 25 ? "" : " min");
@@ -593,22 +606,44 @@ function gkAt(g, e) {
   for (const x of g.events || []) { if (x === e) break; if (x.t === "gk" && tAbs(g, x) <= T) cur = x.s || null; }
   return cur;
 }
-// Numerär från utvisningar med tid. En 2-minutare tar slut när motståndaren gör mål.
+// Numerär vid tiden T: simulerar utvisningar och mål i tidsordning.
+// Max 2 samtidiga lagutvisningar per lag, fler köas. Mål av laget i numerärt övertag avslutar den äldsta
+// pågående 2-minutaren (2+2: första delen -> andra delen börjar). 5 min och MS avslutas inte. 10 min påverkar inte.
 function sitAt(g, T) {
-  let us = 0, them = 0;
-  const evs = g.events || [];
-  for (const x of evs) if ((x.t === "pen" || x.t === "open") && x.time) {
-    const s = tAbs(g, x), d = teamMin(x.min) * 60;
-    if (!d || T < s || T >= s + d) continue;
-    const ended = x.min == 2 && evs.some(y => y.time && y.t === (x.t === "pen" ? "ga" : "g") && tAbs(g, y) > s && tAbs(g, y) < T);
-    if (!ended) x.t === "pen" ? us++ : them++;
+  const side = { pen: { act: [], q: [] }, open: { act: [], q: [] } };
+  const start = (s, p, t) => { p.st = t; p.end = t + p.dur; s.act.push(p); };
+  const expire = t => { for (const s of Object.values(side)) for (;;) {
+    s.act.sort((a, b) => a.end - b.end); const x = s.act[0];
+    if (!x || x.end > t) break;
+    s.act.shift(); if (s.q.length) start(s, s.q.shift(), x.end);
+  } };
+  const evs = (g.events || []).filter(e => e.time && ["pen", "open", "g", "ga"].includes(e.t)).map(e => ({ e, t: tAbs(g, e) }))
+    .sort((a, b) => a.t - b.t || (a.e.t.length > 2 ? -1 : 0) - (b.e.t.length > 2 ? -1 : 0));
+  for (const { e, t } of evs) {
+    const pen = e.t === "pen" || e.t === "open";
+    if (pen ? t > T : t >= T) break;
+    expire(t);
+    if (pen) {
+      const m = +e.min || 2, d = teamMin(m) * 60; if (!d) continue;
+      const s = side[e.t], p = { m, dur: d };
+      s.act.length < 2 ? start(s, p, t) : s.q.push(p);
+      continue;
+    }
+    const sc = side[e.t === "g" ? "pen" : "open"], sh = side[e.t === "g" ? "open" : "pen"];
+    if (sh.act.length <= sc.act.length) continue;
+    const x = sh.act.filter(p => p.m === 2 || p.m === 4).sort((a, b) => a.st - b.st)[0];
+    if (!x) continue;
+    if (x.m === 4 && t < x.st + 120) { x.end = t + 120; x.m = 2; x.st = t; continue; }
+    sh.act.splice(sh.act.indexOf(x), 1);
+    if (sh.q.length) start(sh, sh.q.shift(), t);
   }
+  expire(T);
+  const us = side.pen.act.length, them = side.open.act.length;
   return us > them ? "BP" : them > us ? "PP" : "";
 }
 const clockNow = g => { const c = g.clock; if (!c) return null; return Math.max(0, Math.min(PLEN(g), c.base + (c.run ? (Date.now() - c.at) / 1000 : 0))); };
 function addEvent(g, e) {
   e.id = uid();
-  if ((e.t === "g" || e.t === "ga") && !e.sit && e.time) e.sit = sitAt(g, tAbs(g, e)) || null;
   (g.events ||= []).push(e); sortEv(g); return e;
 }
 function evText(g, e) {
@@ -670,7 +705,10 @@ function liveView(g) {
 setInterval(() => { const el = $("liveClock"), g = live.id && findGame(live.id); if (el && g?.clock?.run && document.activeElement !== el) el.value = fmtT(clockNow(g)); }, 500);
 
 function renderGames() {
-  const gs = allGames().sort((a, b) => (b.start || "").localeCompare(a.start || ""));
+  const gStart = g => g.start || ((state.ibMatches || []).find(x => x.id === g.ibId)?.start || "").slice(0, 16);
+  const gs = allGames().sort((a, b) => !gStart(a) - !gStart(b) || gStart(a).localeCompare(gStart(b)));
+  const fmtFull = iso => { const d = iso && new Date(iso); return d && !isNaN(d) ? d.toLocaleDateString("sv-SE", { weekday: "short", day: "numeric", month: "short", year: "numeric" }) + (iso.length > 10 ? " " + iso.slice(11, 16) : "") : "Datum ej satt"; };
+  for (const g of gs) resit(g);
   for (const g of gs) if (g.ibId && !g.score) {
     const ib = (state.ibMatches || []).find(x => x.id === g.ibId);
     if (ib && ib.gh != null) g.score = ibScore(ib);
@@ -698,7 +736,7 @@ function renderGames() {
       (e.t === "g" ? sel(a("a"), e.a, ppl, "flex:1;min-width:7rem", "Assist") : "") +
       (e.t === "pen" || e.t === "open" ? sel(a("min"), e.min || 2, PEN.map(([v, l]) => [v, l + (v == 25 ? "" : " min")]), "width:6rem") + inp(a("code"), e.code, "kod", "4rem") +
         (e.t === "open" ? inp(a("nr"), e.nr, "nr", "3.5rem") : "") : "") +
-      (e.t === "g" || e.t === "ga" ? sel(a("sit"), e.sit, [["", "Jämnt"], ["PP", "PP"], ["BP", "BP"]], "width:5.5rem", "Spelsituation") +
+      (e.t === "g" || e.t === "ga" ? sel(a("sit"), e.id ? (e.sitMan ? e.sit : "auto") : e.sit ?? "auto", [["auto", e.id && !e.sitMan ? "Auto: " + (e.sit || "Jämnt") : "Auto"], ["", "Jämnt"], ["PP", "PP"], ["BP", "BP"]], "width:6.5rem", "Spelsituation (auto räknas från utvisningar med tid)") +
         sel(a("line"), e.line, lns, "width:5.5rem", "Femma på plan") : "") +
       (e.t === "ga" ? sel(a("gk"), e.gk, [["", "MV auto"], ...goalies(g).map(id => [id, pname(id)])], "width:7rem", "Målvakt") : "") +
       (e.t === "to" ? sel(a("side"), e.side, [["us", "Vi"], ["them", "Mot"]], "width:5rem") : "");
@@ -710,7 +748,7 @@ function renderGames() {
     const perTxt = per.filter((x, i) => i < 3 || x[0] + x[1]).map(x => x.join("–")).join(", ");
     const gks = goalies(g), shotIn = (a, v) => `<td><input type="number" min="0" ${a} value="${v || ""}" style="width:3.6rem;padding:.15rem"></td>`;
     const missG = (g.score?.us ?? 0) - us, missA = (g.score?.them ?? 0) - them;
-    return `<article data-gid="${g.id}"><header class="row" style="justify-content:space-between"><span><b>${esc(g.name)}</b> <span class="muted">${esc(fmtWhen(g.start))}</span></span>` +
+    return `<article data-gid="${g.id}"><header class="row" style="justify-content:space-between"><span><b>${esc(g.name)}</b> <span class="muted">${esc(fmtFull(gStart(g)))}</span></span>` +
       `<span class="row"><button data-live="${g.id}">Live</button> Vi <input type="number" min="0" data-score="us" value="${g.score?.us ?? ""}" style="width:4rem"> – <input type="number" min="0" data-score="them" value="${g.score?.them ?? ""}" style="width:4rem"> Mot</span></header>` +
       (ev.length ? `<p class="muted">Enligt händelser ${us}–${them} (${perTxt})` + (g.score && (missG || missA) ? ` <span style="color:#c0392b">· resultatet är ${g.score.us}–${g.score.them}</span>` : "") + `</p>` : "") +
       (missG > 0 ? `<button class="outline" data-gfill="${g.id}">Lägg till ${missG} mål (från resultatet)</button> ` : "") +
@@ -750,6 +788,7 @@ function protoChange(e) {
   if (d.evf) {
     const [id, k] = d.evf.split("|"), ev = g.events.find(x => x.id === id);
     if (k === "time") { const s = mmss(t.value); t.value = s == null ? t.value.trim() : fmtT(s); }
+    if (k === "sit") { ev.sitMan = t.value !== "auto"; if (ev.sitMan) ev.sit = t.value || null; sortEv(g); return commit(); }
     ev[k] = evNum.has(k) ? +t.value || null : k === "time" || k === "code" || k === "nr" ? t.value.trim() : t.value || null;
     if (k === "line") ev.on = ev.line ? lineOn(g, ev.line) : ev.on;
     if (k === "t") {
@@ -759,7 +798,7 @@ function protoChange(e) {
       if (ev.t !== "g" && ev.t !== "ga") { delete ev.sit; delete ev.line; delete ev.on; }
     }
     if (ev.a && ev.a === ev.s) ev.a = null;
-    if (k === "p" || k === "time") sortEv(g);
+    sortEv(g);
     return commit();
   }
   if (t.name === "t") { evDraft.t = t.value; return render(); }
@@ -808,7 +847,7 @@ function protoClick(e) {
     if (st.stage === "gk") addEvent(g, { t: "gk", ...st.ev, s: v });
     live.step = null; return commit();
   }
-  if (d.evdel) { g.events = g.events.filter(x => x.id !== d.evdel); return commit(); }
+  if (d.evdel) { g.events = g.events.filter(x => x.id !== d.evdel); sortEv(g); return commit(); }
   if (d.onrm) { const [id, pid] = d.onrm.split("|"), ev = g.events.find(x => x.id === id); ev.on = (ev.on || []).filter(x => x !== pid); return commit(); }
   if (d.grm) { g.final = g.final.filter(f => f.pid !== d.grm); return commit(); }
   if (d.gdel) { if (confirm(`Ta bort ${g.name} med alla händelser?`)) { state.games = state.games.filter(x => x !== g); commit(); } return; }
@@ -824,10 +863,10 @@ function protoClick(e) {
     if (ty === "g" || ty === "pen" || ty === "gk") ev.s = v("s") || null;
     if (ty === "g") ev.a = v("a") && v("a") !== v("s") ? v("a") : null;
     if (ty === "pen" || ty === "open") Object.assign(ev, { min: +v("min") || 2, code: v("code").trim() }, ty === "open" ? { nr: v("nr").trim() } : {});
-    if (ty === "g" || ty === "ga") Object.assign(ev, { sit: v("sit") || null, line: +v("line") || null, on: +v("line") ? lineOn(g, +v("line")) : [] }, ty === "ga" && v("gk") ? { gk: v("gk") } : {});
+    if (ty === "g" || ty === "ga") Object.assign(ev, { line: +v("line") || null, on: +v("line") ? lineOn(g, +v("line")) : [] }, v("sit") !== "auto" ? { sit: v("sit") || null, sitMan: true } : {}, ty === "ga" && v("gk") ? { gk: v("gk") } : {});
     if (ty === "to") ev.side = v("side") || "us";
     addEvent(g, ev);
-    evDraft = { t: ty, p: ev.p, sit: v("sit") || "" };
+    evDraft = { t: ty, p: ev.p, sit: v("sit") || "auto" };
     return commit();
   }
 }
@@ -835,7 +874,13 @@ document.addEventListener("change", protoChange);
 document.addEventListener("click", protoClick);
 
 // ---------- Statistik ----------
+// Sortering i statistiken: [kolumn, riktning]; klick på rubrik växlar.
+const statSort = { stat: ["pts", -1], gk: ["sv", -1] };
+document.addEventListener("click", e => { const th = e.target.closest("th[data-sk]"); if (!th) return;
+  const [tab, k] = th.dataset.sk.split("|"), cur = statSort[tab];
+  statSort[tab] = cur[0] === k ? [k, -cur[1]] : [k, k === "name" ? 1 : -1]; renderStats(); });
 function renderStats() {
+  for (const g of allGames()) resit(g);
   const st = {}, pairs = {}, lines = {}, sits = { "": { f: 0, a: 0 }, PP: { f: 0, a: 0 }, BP: { f: 0, a: 0 } }, gk = {};
   let ppChances = 0, bpChances = 0, sfT = 0, saT = 0;
   const get = id => st[id] ||= { id, gp: 0, g: 0, a: 0, pim: 0, PP: 0, BP: 0, pm: 0 };
@@ -862,10 +907,15 @@ function renderStats() {
     }
   }
   const sign = n => n > 0 ? "+" + n : String(n);
-  const rows = Object.values(st).sort((x, y) => (y.g + y.a) - (x.g + x.a) || y.g - x.g || pname(x.id).localeCompare(pname(y.id), "sv"));
+  const val = (k, x) => k === "name" ? pname(x.id) : k === "pts" ? x.g + x.a : k === "sv" ? (x.sa ? (x.sa - x.ga) / x.sa : -1) : x[k];
+  const by = (tab, list, tie) => { const [k, dir] = statSort[tab];
+    return list.sort((x, y) => { const a = val(k, x), b = val(k, y); return (typeof a === "string" ? a.localeCompare(b, "sv") : a - b) * dir || tie(x, y); }); };
+  const rows = by("stat", Object.values(st), (x, y) => (y.g + y.a) - (x.g + x.a) || y.g - x.g || pname(x.id).localeCompare(pname(y.id), "sv"));
+  for (const th of document.querySelectorAll("th[data-sk]")) { const [tab, k] = th.dataset.sk.split("|"), [ck, dir] = statSort[tab];
+    th.dataset.l ||= th.textContent; th.textContent = th.dataset.l + (ck === k ? (dir < 0 ? " ▼" : " ▲") : ""); th.style.cursor = "pointer"; }
   $("statBody").innerHTML = rows.map(s => `<tr><td>${esc(pname(s.id))}</td><td>${s.gp}</td><td>${s.g}</td><td>${s.a}</td><td><b>${s.g + s.a}</b></td><td>${s.PP}</td><td>${s.BP}</td><td>${s.pim}</td><td>${sign(s.pm)}</td></tr>`).join("") ||
     `<tr><td colspan="9" class="muted">Ingen statistik än.</td></tr>`;
-  $("gkBody").innerHTML = Object.values(gk).map(x => `<tr><td>${esc(pname(x.id))}</td><td>${x.gp}</td><td>${x.sa}</td><td>${x.ga}</td><td>${x.sa ? Math.round((x.sa - x.ga) / x.sa * 100) : "–"}</td></tr>`).join("") ||
+  $("gkBody").innerHTML = by("gk", Object.values(gk), (x, y) => pname(x.id).localeCompare(pname(y.id), "sv")).map(x => `<tr><td>${esc(pname(x.id))}</td><td>${x.gp}</td><td>${x.sa}</td><td>${x.ga}</td><td>${x.sa ? Math.round((x.sa - x.ga) / x.sa * 100) : "–"}</td></tr>`).join("") ||
     `<tr><td colspan="5" class="muted">Inga målvakter än.</td></tr>`;
   $("sits").innerHTML = [["", "Jämnt"], ["PP", "Powerplay"], ["BP", "Boxplay"]]
     .map(([k, n]) => `${n}: ${sits[k].f} gjorda, ${sits[k].a} insläppta`).join("<br>") +
@@ -1071,7 +1121,7 @@ function importInnebandy(data) {
   state.ibMatches = [];
   for (const c of data.Competitions || []) for (const m of c.Matches || []) {
     const start = m.MatchDateTime && !m.MatchDateTime.startsWith("0001") ? m.MatchDateTime : null;
-    state.ibMatches.push({ id: m.MatchID, start, home: m.HomeTeam || "", away: m.AwayTeam || "", venue: m.Venue || m.MainVenue || "", comp: c.Name || m.CompetitionName || "",
+    state.ibMatches.push({ id: m.MatchID, matchNo: m.MatchNo ? String(m.MatchNo) : "", start, home: m.HomeTeam || "", away: m.AwayTeam || "", venue: m.Venue || m.MainVenue || "", comp: c.Name || m.CompetitionName || "",
       gh: m.GoalsHomeTeam ?? null, ga: m.GoalsAwayTeam ?? null });
   }
   state.ibMatches.sort((a, b) => (a.start || "9").localeCompare(b.start || "9"));
@@ -1129,14 +1179,22 @@ function parseProtocol(items) {
   return { home, away, start: dt ? dt.s.replace(" ", "T") : "", score: sc ? [+sc[1], +sc[2]] : null, matchNr: right(/^Matchnummer:$/),
     refs: [right(/^Domare 1:$/), right(/^Domare 2:$/)].filter(Boolean), spect: /^\d+$/.test(spect) ? +spect : null, events };
 }
-const pimMin = s => /\+/.test(s) ? 4 : /^\d+$/.test(s) ? +s : s ? 25 : 0;
 function importProtocol(pr) {
   const known = s => state.players.filter(p => s.players.some(x => norm(x.name) === norm(p.name))).length;
   const isUs = s => state.ibTeam && (norm(s.team).includes(norm(state.ibTeam)) || norm(state.ibTeam).includes(norm(s.team)));
   const H = isUs(pr.home) || (!isUs(pr.away) && known(pr.home) > known(pr.away)), us = H ? "H" : "B", our = H ? pr.home : pr.away;
-  const day = pr.start.slice(0, 10), ib = (state.ibMatches || []).find(m => (m.start || "").slice(0, 10) === day && norm(m.home) === norm(pr.home.team));
-  let g = allGames().find(x => (pr.matchNr && x.pdfNr === pr.matchNr) || (ib && x.ibId === ib.id) || (x.start && x.start.slice(0, 16) === pr.start.slice(0, 16)));
-  if (!g) (state.games ||= []).push(g = { id: uid(), ...(ib ? { ibId: ib.id } : {}), name: `${pr.home.team} – ${pr.away.team}`, start: pr.start, final: [], events: [] });
+  // Känn igen matchen: matchnummer, sedan samma dag och liknande lagnamn. Koppla till befintlig protokollmatch eller planerad match.
+  const like = (a, b) => { a = norm(a); b = norm(b); if (!a || !b) return false; if (a.includes(b) || b.includes(a)) return true;
+    const w = s => s.split(/[^a-zåäö0-9]+/).filter(x => x.length > 2), wb = w(b); return w(a).filter(x => wb.includes(x)).length >= 2; };
+  const day = pr.start.slice(0, 10), ibs = state.ibMatches || [];
+  const ib = (pr.matchNr && ibs.find(m => m.matchNo && m.matchNo === pr.matchNr)) ||
+    ibs.find(m => (m.start || "").slice(0, 10) === day && like(m.home, pr.home.team) && like(m.away, pr.away.team)) ||
+    ibs.find(m => (m.start || "").slice(0, 10) === day && (like(m.home, pr.home.team) || like(m.away, pr.away.team)));
+  const same = x => (pr.matchNr && x.pdfNr === pr.matchNr) || (ib && x.ibId === ib.id) || (x.start && x.start.slice(0, 16) === pr.start.slice(0, 16));
+  let g = allGames().find(same) || state.matches.find(same);
+  if (!g) (state.games ||= []).push(g = { id: uid(), name: `${pr.home.team} – ${pr.away.team}`, start: pr.start, final: [], events: [] });
+  if (ib) { g.ibId = ib.id; if (pr.score) { ib.gh = pr.score[0]; ib.ga = pr.score[1]; } }
+  g.start ||= pr.start;
   g.pdfNr = pr.matchNr || g.pdfNr; g.final ||= []; g.events ||= [];
   const byNr = {};
   for (const x of our.players) {
@@ -1152,7 +1210,8 @@ function importProtocol(pr) {
     const ours = e.side === us, base = { p: e.p, time: e.time, src: "pdf" };
     if (e.code === "101") return { ...base, t: "to", side: ours ? "us" : "them" };
     if (e.goal) return ours ? { ...base, t: "g", s: byNr[e.nr] || null, a: byNr[e.pass] || null, ...(e.code ? { code: e.code } : {}) } : { ...base, t: "ga" };
-    if (e.pim) return ours ? { ...base, t: "pen", s: byNr[e.nr] || null, min: pimMin(e.pim), code: e.code } : { ...base, t: "open", nr: e.nr ? String(e.nr) : "", min: pimMin(e.pim), code: e.code };
+    if (e.pim || /^[2-6]\d\d$/.test(e.code || "")) { const min = pimFor(e.pim, e.code);
+      return ours ? { ...base, t: "pen", s: byNr[e.nr] || null, min, code: e.code } : { ...base, t: "open", nr: e.nr ? String(e.nr) : "", min, code: e.code }; }
     return null;
   }).filter(Boolean);
   // Uppdatera befintliga händelser (samma typ, period och tid) så att på-plan och femma ligger kvar; ta bort tidlösa mål som fyllts i från resultatet.
@@ -1169,12 +1228,12 @@ function importProtocol(pr) {
   if (pr.refs.length) g.ref = pr.refs.join(", ");
   if (pr.spect != null) g.spect = pr.spect;
   commit();
-  return { game: g, players: our.players.length, events: evs.length, added };
+  return { game: g, ib, players: our.players.length, events: evs.length, added };
 }
 $("filePdf").onchange = async e => {
   try {
     const r = importProtocol(parseProtocol(await pdfItems(await e.target.files[0].arrayBuffer())));
-    $("pdfMsg").textContent = `${r.game.name}: ${r.players} spelare och ${r.events} händelser (${r.added} nya). Skott och på-plan finns inte i protokollet – fyll i dem i matchen.`;
+    $("pdfMsg").textContent = `${r.game.name}${r.ib ? " (kopplad till innebandy.se-matchen" + (r.ib.matchNo ? " " + r.ib.matchNo : "") + ")" : " (ny match, hittade ingen på innebandy.se)"}: ${r.players} spelare och ${r.events} händelser (${r.added} nya). Skott och på-plan finns inte i protokollet – fyll i dem i matchen.`;
   } catch (err) { $("pdfMsg").textContent = "Fel: " + err.message; }
   window.__pdfImports = (window.__pdfImports || 0) + 1;
   e.target.value = "";
@@ -1182,7 +1241,7 @@ $("filePdf").onchange = async e => {
 
 function setState(s) { if (!s || !Array.isArray(s.players)) throw new Error("Ogiltigt format"); state = s; commit(); }
 
-window.LagAPI = { getState: () => JSON.parse(JSON.stringify(state)), setState, importSquad, importAttendance, importInnebandy, parseProtocol, importProtocol, select, asText };
+window.LagAPI = { getState: () => JSON.parse(JSON.stringify(state)), setState, importSquad, importAttendance, importInnebandy, parseProtocol, importProtocol, pimFor, select, asText };
 
 $("cfgBtn").onclick = async () => {
   const repo = $("cfgRepo").value.trim(), token = $("cfgToken").value.trim(), pw = $("cfgPw").value;
