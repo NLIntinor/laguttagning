@@ -1192,7 +1192,7 @@ function importProtocol(pr) {
     ibs.find(m => (m.start || "").slice(0, 10) === day && (like(m.home, pr.home.team) || like(m.away, pr.away.team)));
   const same = x => (pr.matchNr && x.pdfNr === pr.matchNr) || (ib && x.ibId === ib.id) || (x.start && x.start.slice(0, 16) === pr.start.slice(0, 16));
   let g = allGames().find(same) || state.matches.find(same);
-  if (!g) (state.games ||= []).push(g = { id: uid(), name: `${pr.home.team} – ${pr.away.team}`, start: pr.start, final: [], events: [] });
+  if (!g) (state.games ||= []).push(g = { id: uid(), name: ib ? `${ib.home} – ${ib.away}` : `${pr.home.team} – ${pr.away.team}`, start: ib?.start ? ib.start.slice(0, 16) : pr.start, final: [], events: [] });
   if (ib) { g.ibId = ib.id; if (pr.score) { ib.gh = pr.score[0]; ib.ga = pr.score[1]; } }
   g.start ||= pr.start;
   g.pdfNr = pr.matchNr || g.pdfNr; g.final ||= []; g.events ||= [];
