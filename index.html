@@ -303,7 +303,25 @@ async function cloudInit() {
       if (remote && cloud.sha !== before) { state = remote; localStorage.setItem(KEY, JSON.stringify(state)); render(); setStatus("Uppdaterat från GitHub"); } } catch (e) {}
   });
 }
-function commit() { save(); render(); }
+function commit() { dedupeGames(); save(); render(); }
+// Samma innebandy.se-match får bara finnas en gång i resultaten: när uttagningen är fastställd slås en spelad/sparad match
+// med samma ibId ihop med den (händelser, resultat, protokolluppgifter; protokollspelare som saknas i uttagningen läggs till).
+// Innan dess syns uttagningen bara under Uttagning och den spelade matchen bara under Resultat.
+function dedupeGames() {
+  if (!state.games?.length) return;
+  const empty = v => v == null || v === "" || (Array.isArray(v) ? !v.length : typeof v === "object" && !Object.keys(v).length);
+  const key = e => `${e.t}|${e.p || 1}|${e.time}|${e.s || ""}`;
+  for (const m of state.matches) {
+    if (m.ibId == null || !m.final) continue;
+    for (const g of state.games.filter(x => x.ibId === m.ibId)) {
+      for (const [k, v] of Object.entries(g)) if (!["id", "name", "ibId", "final", "events"].includes(k) && empty(m[k])) m[k] = v;
+      for (const f of g.final || []) if (!m.final.some(x => x.pid === f.pid)) m.final.push({ ...f, line: 0 });
+      m.events ||= [];
+      for (const e of g.events || []) if (!m.events.some(x => key(x) === key(e))) m.events.push(e);
+      state.games = state.games.filter(x => x !== g);
+    }
+  }
+}
 
 function posTag(p, reserve) { if (!p) return ""; return `<span class="pos ${p}${reserve ? " res" : ""}" title="${POS_NAME[p]}">${p}</span>`; }
 function sorted() { return [...state.players].sort((a, b) => (a.nr ?? 999) - (b.nr ?? 999) || a.name.localeCompare(b.name, "sv")); }
@@ -401,6 +419,7 @@ function select() {
 
 // ---------- Rendering ----------
 function render() {
+  dedupeGames();
   const s = state.settings;
   for (const m of state.matches) if (!m.start && m.ibId) {
     const ib = (state.ibMatches || []).find(x => x.id === m.ibId);
@@ -737,7 +756,7 @@ function renderGames() {
   $("live").hidden = !lg; $("games").hidden = !!lg; $("ibPlayed").hidden = !!lg;
   $("live").innerHTML = lg ? liveView(lg) : "";
   const nowIso = new Date().toISOString().slice(0, 16);
-  const played = (state.ibMatches || []).filter(m => m.start && m.start.slice(0, 16) < nowIso && !allGames().some(g => g.ibId === m.id));
+  const played = (state.ibMatches || []).filter(m => m.start && m.start.slice(0, 16) < nowIso && ![...(state.games || []), ...state.matches].some(g => g.ibId === m.id));
   $("ibPlayed").innerHTML = played.length ? `<details><summary>Spelade matcher från innebandy.se (${played.length}) – lägg till för att föra protokoll</summary>` +
     played.map(m => `<div class="row" style="margin:.2rem 0"><span style="flex:1">${esc(fmtWhen(m.start))} ${esc(m.home)} – ${esc(m.away)} <b>${m.gh != null ? m.gh + "–" + m.ga : ""}</b></span>` +
       `<button class="outline" data-ibgame="${esc(m.id)}">Lägg till</button></div>`).join("") + `</details>` : "";
@@ -1075,6 +1094,9 @@ document.addEventListener("click", e => {
 document.addEventListener("click", e => {
   const id = e.target.dataset?.ibadd; if (!id) return;
   const m = state.ibMatches.find(x => String(x.id) === id);
+  // Finns matchen redan sparad (t.ex. borttagen från listan efter fastställd uttagning): flytta tillbaka den i stället för en ny.
+  const old = (state.games || []).find(g => g.ibId === m.id);
+  if (old) { state.games = state.games.filter(g => g !== old); old.need ||= { MV:1, B:4, C:2, F:4 }; state.matches.push(old); return commit(); }
   state.matches.push({ id: uid(), ibId: m.id, start: m.start ? m.start.slice(0, 16) : "", name: `${m.home} – ${m.away}`, need: { MV:1, B:4, C:2, F:4 } });
   commit();
 });
