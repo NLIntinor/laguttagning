@@ -725,7 +725,8 @@ function gIcon(g) {
 }
 function renderGames() {
   const gStart = g => g.start || ((state.ibMatches || []).find(x => x.id === g.ibId)?.start || "").slice(0, 16);
-  const gs = allGames().sort((a, b) => !gStart(a) - !gStart(b) || gStart(a).localeCompare(gStart(b)));
+  // Senaste överst: odaterade (pågående uttagningar) först, sedan fallande datum.
+  const gs = allGames().sort((a, b) => !gStart(b) - !gStart(a) || gStart(b).localeCompare(gStart(a)));
   const fmtFull = iso => { const d = iso && new Date(iso); return d && !isNaN(d) ? d.toLocaleDateString("sv-SE", { weekday: "short", day: "numeric", month: "short", year: "numeric" }) + (iso.length > 10 ? " " + iso.slice(11, 16) : "") : "Datum ej satt"; };
   for (const g of gs) resit(g);
   for (const g of gs) if (g.ibId && !g.score) {
@@ -741,7 +742,7 @@ function renderGames() {
     played.map(m => `<div class="row" style="margin:.2rem 0"><span style="flex:1">${esc(fmtWhen(m.start))} ${esc(m.home)} – ${esc(m.away)} <b>${m.gh != null ? m.gh + "–" + m.ga : ""}</b></span>` +
       `<button class="outline" data-ibgame="${esc(m.id)}">Lägg till</button></div>`).join("") + `</details>` : "";
   // Ihopfällning: valen sparas lokalt per match. Utan val är senaste spelade, kommande och odaterade utfällda.
-  const fold = gFold(), latest = gs.filter(g => gStart(g) && gStart(g) <= nowIso).pop();
+  const fold = gFold(), latest = gs.find(g => gStart(g) && gStart(g) <= nowIso);
   const isOpen = g => fold[g.id] ?? (!gStart(g) || gStart(g) > nowIso || g === latest);
   $("games").innerHTML = (gs.length > 1 ? `<div class="row" style="justify-content:flex-end"><button class="outline secondary" data-gall="1">Expandera alla</button><button class="outline secondary" data-gall="0">Minimera alla</button></div>` : "") +
     gs.map(g => {
