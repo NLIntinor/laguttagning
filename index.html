@@ -713,6 +713,16 @@ setInterval(() => { const el = $("liveClock"), g = live.id && findGame(live.id);
 const GFOLD = KEY + ".gopen"; // lokalt per enhet, synkas inte
 const gFold = () => { try { return JSON.parse(localStorage.getItem(GFOLD)) || {}; } catch (e) { return {}; } };
 const setFold = (ids, open) => { const f = gFold(); for (const id of ids) f[id] = open; localStorage.setItem(GFOLD, JSON.stringify(f)); };
+// Liten statusikon i matchrubriken: 📄 protokoll importerat, ✎ manuellt rapporterade händelser, ≡ bara resultat.
+// Mål ifyllda från resultatet (utan tid och spelare) räknas som resultat.
+function gIcon(g) {
+  const ev = (g.events || []).filter(e => !((e.t === "g" || e.t === "ga") && !e.time && !e.s && !e.a));
+  const pdf = !!g.pdfNr || ev.some(e => e.src === "pdf"), man = ev.filter(e => e.src !== "pdf").length;
+  const res = g.score && (g.score.us != null || g.score.them != null) || (g.events || []).length > 0;
+  const [txt, title] = pdf || man ? [(pdf ? "📄" : "") + (man ? "✎" : ""), [pdf && "Protokoll importerat", man && `Manuellt rapporterad (${man} händelser)`].filter(Boolean).join(" + ")]
+    : res ? ["≡", "Bara resultat, inga händelser"] : ["", ""];
+  return txt ? ` <span class="gicon" title="${title}" style="font-size:.8em;opacity:.75">${txt}</span>` : "";
+}
 function renderGames() {
   const gStart = g => g.start || ((state.ibMatches || []).find(x => x.id === g.ibId)?.start || "").slice(0, 16);
   const gs = allGames().sort((a, b) => !gStart(a) - !gStart(b) || gStart(a).localeCompare(gStart(b)));
@@ -736,6 +746,14 @@ function renderGames() {
   $("games").innerHTML = (gs.length > 1 ? `<div class="row" style="justify-content:flex-end"><button class="outline secondary" data-gall="1">Expandera alla</button><button class="outline secondary" data-gall="0">Minimera alla</button></div>` : "") +
     gs.map(g => {
     const fin = g.final || [], ev = g.events || [], open = isOpen(g);
+    // Ihopfälld: en kompakt rad (namn, ikon, datum, resultat som text, liten Live-knapp). Resultatet ändras i utfällt läge.
+    if (!open) {
+      const sc = g.score && (g.score.us != null || g.score.them != null) ? `${g.score.us ?? "–"}–${g.score.them ?? "–"}` : "";
+      return `<article data-gid="${g.id}" style="padding:.35rem .6rem;margin:0 0 .35rem"><div style="display:flex;align-items:center;gap:.5rem">` +
+        `<a href="#" data-gtoggle="${g.id}" data-open="0" title="Expandera" style="text-decoration:none;flex:1;min-width:0;color:inherit">▸ <b>${esc(g.name)}</b>${gIcon(g)} ` +
+        `<span class="muted" style="font-size:.8em;white-space:nowrap">${esc(gStart(g) ? fmtWhen(gStart(g)) : "Datum ej satt")}</span></a>` +
+        `<b style="white-space:nowrap">${sc}</b><button data-live="${g.id}" class="outline" style="width:auto;margin:0;padding:.1rem .45rem;font-size:.8rem">Live</button></div></article>`;
+    }
     const sel = (a, cur, list, style, title = "") => `<select ${a} style="${style};padding:.15rem" title="${title}">` +
       list.map(([v, l]) => `<option value="${v}"${String(v) === String(cur ?? "") ? " selected" : ""}>${esc(l)}</option>`).join("") + `</select>`;
     const ppl = [["", "–"], ...fin.map(f => [f.pid, pnr(f.pid) + pname(f.pid)])];
@@ -762,7 +780,7 @@ function renderGames() {
     const gks = goalies(g), shotIn = (a, v) => `<td><input type="number" min="0" ${a} value="${v || ""}" style="width:3.6rem;padding:.15rem"></td>`;
     const missG = (g.score?.us ?? 0) - us, missA = (g.score?.them ?? 0) - them;
     return `<article data-gid="${g.id}"><header class="row" style="justify-content:space-between${open ? "" : ";margin-bottom:0"}"><span>` +
-      `<a href="#" data-gtoggle="${g.id}" title="${open ? "Minimera" : "Expandera"}" style="text-decoration:none">${open ? "▾" : "▸"}</a> <b>${esc(g.name)}</b> <span class="muted">${esc(fmtFull(gStart(g)))}</span></span>` +
+      `<a href="#" data-gtoggle="${g.id}" data-open="1" title="Minimera" style="text-decoration:none">${open ? "▾" : "▸"}</a> <b>${esc(g.name)}</b>${gIcon(g)} <span class="muted">${esc(fmtFull(gStart(g)))}</span></span>` +
       `<span class="row"><button data-live="${g.id}">Live</button> Vi <input type="number" min="0" data-score="us" value="${g.score?.us ?? ""}" style="width:4rem"> – <input type="number" min="0" data-score="them" value="${g.score?.them ?? ""}" style="width:4rem"> Mot</span></header>` + (!open ? "" :
       (ev.length ? `<p class="muted">Enligt händelser ${us}–${them} (${perTxt})` + (g.score && (missG || missA) ? ` <span style="color:#c0392b">· resultatet är ${g.score.us}–${g.score.them}</span>` : "") + `</p>` : "") +
       (missG > 0 ? `<button class="outline" data-gfill="${g.id}">Lägg till ${missG} mål (från resultatet)</button> ` : "") +
@@ -822,7 +840,7 @@ function protoClick(e) {
   if (!t) return;
   const d = t.dataset, art = t.closest("[data-gid]"), g = art ? findGame(art.dataset.gid) : null;
   if (t.tagName === "A") e.preventDefault();
-  if (d.gtoggle) { setFold([d.gtoggle], t.textContent.trim() === "▸"); return render(); }
+  if (d.gtoggle) { setFold([d.gtoggle], d.open !== "1"); return render(); }
   if (d.gall) { setFold(allGames().map(x => x.id), d.gall === "1"); return render(); }
   if (d.ibgame) {
     const m = state.ibMatches.find(x => String(x.id) === d.ibgame);
