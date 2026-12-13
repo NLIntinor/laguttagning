@@ -710,6 +710,9 @@ function liveView(g) {
 }
 setInterval(() => { const el = $("liveClock"), g = live.id && findGame(live.id); if (el && g?.clock?.run && document.activeElement !== el) el.value = fmtT(clockNow(g)); }, 500);
 
+const GFOLD = KEY + ".gopen"; // lokalt per enhet, synkas inte
+const gFold = () => { try { return JSON.parse(localStorage.getItem(GFOLD)) || {}; } catch (e) { return {}; } };
+const setFold = (ids, open) => { const f = gFold(); for (const id of ids) f[id] = open; localStorage.setItem(GFOLD, JSON.stringify(f)); };
 function renderGames() {
   const gStart = g => g.start || ((state.ibMatches || []).find(x => x.id === g.ibId)?.start || "").slice(0, 16);
   const gs = allGames().sort((a, b) => !gStart(a) - !gStart(b) || gStart(a).localeCompare(gStart(b)));
@@ -727,8 +730,12 @@ function renderGames() {
   $("ibPlayed").innerHTML = played.length ? `<details><summary>Spelade matcher från innebandy.se (${played.length}) – lägg till för att föra protokoll</summary>` +
     played.map(m => `<div class="row" style="margin:.2rem 0"><span style="flex:1">${esc(fmtWhen(m.start))} ${esc(m.home)} – ${esc(m.away)} <b>${m.gh != null ? m.gh + "–" + m.ga : ""}</b></span>` +
       `<button class="outline" data-ibgame="${esc(m.id)}">Lägg till</button></div>`).join("") + `</details>` : "";
-  $("games").innerHTML = gs.map(g => {
-    const fin = g.final || [], ev = g.events || [];
+  // Ihopfällning: valen sparas lokalt per match. Utan val är senaste spelade, kommande och odaterade utfällda.
+  const fold = gFold(), latest = gs.filter(g => gStart(g) && gStart(g) <= nowIso).pop();
+  const isOpen = g => fold[g.id] ?? (!gStart(g) || gStart(g) > nowIso || g === latest);
+  $("games").innerHTML = (gs.length > 1 ? `<div class="row" style="justify-content:flex-end"><button class="outline secondary" data-gall="1">Expandera alla</button><button class="outline secondary" data-gall="0">Minimera alla</button></div>` : "") +
+    gs.map(g => {
+    const fin = g.final || [], ev = g.events || [], open = isOpen(g);
     const sel = (a, cur, list, style, title = "") => `<select ${a} style="${style};padding:.15rem" title="${title}">` +
       list.map(([v, l]) => `<option value="${v}"${String(v) === String(cur ?? "") ? " selected" : ""}>${esc(l)}</option>`).join("") + `</select>`;
     const ppl = [["", "–"], ...fin.map(f => [f.pid, pnr(f.pid) + pname(f.pid)])];
@@ -754,8 +761,9 @@ function renderGames() {
     const perTxt = per.filter((x, i) => i < 3 || x[0] + x[1]).map(x => x.join("–")).join(", ");
     const gks = goalies(g), shotIn = (a, v) => `<td><input type="number" min="0" ${a} value="${v || ""}" style="width:3.6rem;padding:.15rem"></td>`;
     const missG = (g.score?.us ?? 0) - us, missA = (g.score?.them ?? 0) - them;
-    return `<article data-gid="${g.id}"><header class="row" style="justify-content:space-between"><span><b>${esc(g.name)}</b> <span class="muted">${esc(fmtFull(gStart(g)))}</span></span>` +
-      `<span class="row"><button data-live="${g.id}">Live</button> Vi <input type="number" min="0" data-score="us" value="${g.score?.us ?? ""}" style="width:4rem"> – <input type="number" min="0" data-score="them" value="${g.score?.them ?? ""}" style="width:4rem"> Mot</span></header>` +
+    return `<article data-gid="${g.id}"><header class="row" style="justify-content:space-between${open ? "" : ";margin-bottom:0"}"><span>` +
+      `<a href="#" data-gtoggle="${g.id}" title="${open ? "Minimera" : "Expandera"}" style="text-decoration:none">${open ? "▾" : "▸"}</a> <b>${esc(g.name)}</b> <span class="muted">${esc(fmtFull(gStart(g)))}</span></span>` +
+      `<span class="row"><button data-live="${g.id}">Live</button> Vi <input type="number" min="0" data-score="us" value="${g.score?.us ?? ""}" style="width:4rem"> – <input type="number" min="0" data-score="them" value="${g.score?.them ?? ""}" style="width:4rem"> Mot</span></header>` + (!open ? "" :
       (ev.length ? `<p class="muted">Enligt händelser ${us}–${them} (${perTxt})` + (g.score && (missG || missA) ? ` <span style="color:#c0392b">· resultatet är ${g.score.us}–${g.score.them}</span>` : "") + `</p>` : "") +
       (missG > 0 ? `<button class="outline" data-gfill="${g.id}">Lägg till ${missG} mål (från resultatet)</button> ` : "") +
       (missA > 0 ? `<button class="outline" data-gafill="${g.id}">Lägg till ${missA} insläppta (från resultatet)</button>` : "") +
@@ -771,7 +779,7 @@ function renderGames() {
         ctl(n => `data-evf="${e.id}|${n}"`, e) + `<a href="#" data-evdel="${e.id}" style="text-decoration:none;color:#c0392b">✕</a></div>` + onRow(e)).join("") +
       `<div class="row" style="margin-top:.5rem;padding-top:.4rem;border-top:1px dashed var(--pico-muted-border-color)">` +
       ctl(n => `name="${n}"`, { ...evDraft, t: evDraft.t || "g" }) + `<button data-evadd>+</button></div>` +
-      (state.games?.includes(g) ? `<p style="text-align:right"><a href="#" data-gdel="${g.id}" class="muted">Ta bort matchen</a></p>` : "") + `</article>`;
+      (state.games?.includes(g) ? `<p style="text-align:right"><a href="#" data-gdel="${g.id}" class="muted">Ta bort matchen</a></p>` : "")) + `</article>`;
   }).join("") || `<p class="muted">Inga matcher än. Fastställ en uttagning under fliken Uttagning eller lägg till en spelad match ovan.</p>`;
 }
 // Utkast för ny händelse: typ, period och spelsituation ligger kvar mellan inmatningar.
@@ -810,10 +818,12 @@ function protoChange(e) {
   if (t.name === "t") { evDraft.t = t.value; return render(); }
 }
 function protoClick(e) {
-  const t = e.target.closest("[data-live],[data-lclose],[data-lper],[data-lrun],[data-ladj],[data-lact],[data-lpick],[data-lcancel],[data-lline],[data-lon],[data-evadd],[data-evdel],[data-onrm],[data-grm],[data-gdel],[data-gfill],[data-gafill],[data-ibgame]");
+  const t = e.target.closest("[data-live],[data-lclose],[data-lper],[data-lrun],[data-ladj],[data-lact],[data-lpick],[data-lcancel],[data-lline],[data-lon],[data-evadd],[data-evdel],[data-onrm],[data-grm],[data-gdel],[data-gfill],[data-gafill],[data-ibgame],[data-gtoggle],[data-gall]");
   if (!t) return;
   const d = t.dataset, art = t.closest("[data-gid]"), g = art ? findGame(art.dataset.gid) : null;
   if (t.tagName === "A") e.preventDefault();
+  if (d.gtoggle) { setFold([d.gtoggle], t.textContent.trim() === "▸"); return render(); }
+  if (d.gall) { setFold(allGames().map(x => x.id), d.gall === "1"); return render(); }
   if (d.ibgame) {
     const m = state.ibMatches.find(x => String(x.id) === d.ibgame);
     (state.games ||= []).push({ id: uid(), ibId: m.id, name: `${m.home} – ${m.away}`, start: m.start ? m.start.slice(0, 16) : "", final: [], events: [], ...(m.gh != null ? { score: ibScore(m) } : {}) });
