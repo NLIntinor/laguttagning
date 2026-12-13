@@ -575,6 +575,7 @@ function fixMatch(mid) {
 const allGames = () => [...(state.games || []), ...state.matches.filter(m => m.final)];
 const findGame = id => allGames().find(g => g.id === id);
 function lineOfIn(g, pid) { return (g.final || []).find(f => f.pid === pid)?.line || ""; }
+const hasTime = s => !!s && s.length > 10 && s.slice(11, 16) !== "00:00"; // innebandy.se visar 00:00 när klockslag saknas
 const ibScore = ib => { const home = norm(ib.home) === norm(state.ibTeam); return { us: home ? ib.gh : ib.ga, them: home ? ib.ga : ib.gh }; };
 const pnr = id => { const p = state.players.find(x => x.id === id); return p && p.nr != null && p.nr !== "" ? "#" + p.nr + " " : ""; };
 const who = id => id ? pnr(id) + esc(pname(id)) : "–";
@@ -1123,6 +1124,7 @@ function importInnebandy(data) {
     if (IB_POS[norm(pl.Position)]) p.prim = IB_POS[norm(pl.Position)];
     n++;
   }
+  const old = state.ibMatches || [];
   state.ibMatches = [];
   for (const c of data.Competitions || []) for (const m of c.Matches || []) {
     const start = m.MatchDateTime && !m.MatchDateTime.startsWith("0001") ? m.MatchDateTime : null;
@@ -1132,6 +1134,15 @@ function importInnebandy(data) {
   state.ibMatches.sort((a, b) => (a.start || "9").localeCompare(b.start || "9"));
   state.ibTeam = data.Name || "";
   for (const g of allGames()) { const ib = state.ibMatches.find(x => x.id === g.ibId); if (ib && ib.gh != null) g.score = ibScore(ib); }
+  // Flyttade matcher och ändrade lagnamn: uppdatera tillagda matcher. Protokollets tid gäller före innebandy.se,
+  // tid utan klockslag (00:00) skriver inte över en satt tid och egna matchnamn behålls.
+  const autoName = m => `${m.home} – ${m.away}`;
+  for (const g of [...state.matches, ...(state.games || [])]) {
+    const ib = g.ibId != null && state.ibMatches.find(x => x.id === g.ibId); if (!ib) continue;
+    const prev = old.find(x => x.id === g.ibId);
+    if (ib.start && !g.pdfNr && (hasTime(ib.start) || !g.start)) g.start = ib.start.slice(0, 16);
+    if (prev && g.name === autoName(prev)) g.name = autoName(ib);
+  }
   commit();
   return { players: n, matches: state.ibMatches.length };
 }
@@ -1196,11 +1207,27 @@ function importProtocol(pr) {
   const ib = (pr.matchNr && ibs.find(m => m.matchNo && m.matchNo === pr.matchNr)) ||
     ibs.filter(m => (m.start || "").slice(0, 10) === day).map(m => ({ m, s: like(m.home, pr.home.team) + like(m.away, pr.away.team) }))
       .filter(x => x.s).sort((a, b) => b.s - a.s || tdiff(a.m) - tdiff(b.m))[0]?.m;
-  const same = x => (pr.matchNr && x.pdfNr === pr.matchNr) || (ib && x.ibId === ib.id) || (x.start && x.start.slice(0, 16) === pr.start.slice(0, 16));
-  let g = allGames().find(same) || state.matches.find(same);
+  // Välj den starkaste kopplingen bland alla matcher (inte första som uppfyller något villkor):
+  // 5 samma protokoll, 4 samma innebandy.se-match, 3 samma starttid, 2 samma dag och lag men utan klockslag eller kopplad till annan
+  // innebandy.se-post utan klockslag (flyttad/dubblett). En match med annat protokoll är aldrig samma.
+  const ibOf = x => x.ibId != null ? ibs.find(m => m.id === x.ibId) : null;
+  const xStart = x => x.start || (ibOf(x)?.start || "").slice(0, 16);
+  const rank = x => {
+    if (pr.matchNr && x.pdfNr) return x.pdfNr === pr.matchNr ? 5 : 0;
+    if (ib && x.ibId === ib.id) return 4;
+    const s = xStart(x), o = ibOf(x);
+    if (s && pr.start && s.slice(0, 16) === pr.start.slice(0, 16)) return 3;
+    if (!s || s.slice(0, 10) !== day) return 0;
+    if (ib && o && o.id !== ib.id && hasTime(o.start) && hasTime(s)) return 0; // annan match samma dag med eget klockslag
+    const [h, a] = o ? [o.home, o.away] : (x.name || "").split(" – ");
+    return like(h, pr.home.team) && like(a, pr.away.team) ? 2 : 0;
+  };
+  const cands = [...allGames(), ...state.matches.filter(m => !m.final)].map(x => ({ x, r: rank(x) })).filter(c => c.r)
+    .sort((a, b) => b.r - a.r || (b.x.events || []).length - (a.x.events || []).length || tdiff({ start: xStart(a.x) }) - tdiff({ start: xStart(b.x) }));
+  let g = cands[0]?.x;
   if (!g) (state.games ||= []).push(g = { id: uid(), name: ib ? `${ib.home} – ${ib.away}` : `${pr.home.team} – ${pr.away.team}`, start: ib?.start ? ib.start.slice(0, 16) : pr.start, final: [], events: [] });
   if (ib) { g.ibId = ib.id; if (pr.score) { ib.gh = pr.score[0]; ib.ga = pr.score[1]; } }
-  g.start ||= pr.start;
+  if (pr.start) g.start = pr.start.slice(0, 16); // protokollets tid är den spelade
   g.pdfNr = pr.matchNr || g.pdfNr; g.final ||= []; g.events ||= [];
   const byNr = {};
   for (const x of our.players) {
@@ -1220,26 +1247,83 @@ function importProtocol(pr) {
       return ours ? { ...base, t: "pen", s: byNr[e.nr] || null, min, code: e.code } : { ...base, t: "open", nr: e.nr ? String(e.nr) : "", min, code: e.code }; }
     return null;
   }).filter(Boolean);
-  // Uppdatera befintliga händelser (samma typ, period och tid) så att på-plan och femma ligger kvar; ta bort tidlösa mål som fyllts i från resultatet.
-  const key = e => `${e.t}|${e.p || 1}|${e.time}`, keys = new Set(evs.map(key));
-  if (evs.some(e => e.t === "g" || e.t === "ga")) g.events = g.events.filter(e => !((e.t === "g" || e.t === "ga") && !e.time));
-  g.events = g.events.filter(e => e.src !== "pdf" || keys.has(key(e)));
-  let added = 0;
-  for (const e of [...evs.filter(e => e.t !== "g" && e.t !== "ga"), ...evs.filter(e => e.t === "g" || e.t === "ga")]) {
-    const old = g.events.find(x => key(x) === key(e));
-    if (old) Object.assign(old, e); else { addEvent(g, e); added++; }
-  }
-  sortEv(g);
+  const { added, changed, removed, kept, warn } = mergeEvents(g, evs, pr.score && { us: H ? pr.score[0] : pr.score[1], them: H ? pr.score[1] : pr.score[0] });
   if (pr.score) g.score = { us: H ? pr.score[0] : pr.score[1], them: H ? pr.score[1] : pr.score[0] };
   if (pr.refs.length) g.ref = pr.refs.join(", ");
   if (pr.spect != null) g.spect = pr.spect;
   commit();
-  return { game: g, ib, players: our.players.length, events: evs.length, added };
+  return { game: g, ib, players: our.players.length, events: evs.length, added, changed, removed, kept, warn };
+}
+// Slå ihop protokollets händelser med matchens. Manuellt rapporterade tider kan driva (rullande klocka) men ordningen stämmer:
+// para per typ efter ordning (vid olika antal: ordningsbevarande ihopparning där tid bara väger in), tiden tas från protokollet.
+// Utan fråga: nya händelser, ifyllning av tomma fält, tidigare importerade händelser, tidlösa mål ifyllda från resultatet.
+// Fråga: annan spelare/period/minuter än rapporterat och rapporterad händelse som saknas i protokollet. Ett nej kommer ihåg svaret.
+function mergeEvents(g, evs, score) {
+  const isGoal = e => e.t === "g" || e.t === "ga", cat = e => e.t === "to" ? "to" + e.side : e.t;
+  const filler = x => isGoal(x) && !x.time && !x.s && !x.a; // från "Lägg till mål från resultatet"
+  const T = e => tAbs(g, e), CF = ["p", "s", "a", "min", "code", "nr"];
+  const val = v => v == null ? "" : String(v);
+  const conflicts = (e, old) => old.src === "pdf" ? [] : CF.filter(k => val(old[k]) !== "" && val(old[k]) !== val(e[k]));
+  const txt = e => `${EV[e.t]} ${e.p === 4 ? "FÖ" : "P" + (e.p || 1)} ${e.time || "–"}${e.t === "to" ? (e.side === "them" ? " mot" : " vi") : ""}` +
+    `${e.s ? " " + pname(e.s) : ""}${e.a ? " (" + pname(e.a) + ")" : ""}${e.min ? " " + penLbl(e.min) : ""}${e.nr ? " #" + e.nr : ""}`;
+  const old0 = (g.events || []).filter(x => x.t !== "gk" && !filler(x));
+  // Varning om ställningsföljden inte går ihop (rapporterad ska vara en delföljd av protokollets) eller resultatet skiljer.
+  const seq = l => l.filter(isGoal).sort((a, b) => T(a) - T(b)).map(e => e.t === "g" ? "V" : "M").join("");
+  const ms = seq(old0), ps = seq(evs), sub = (a, b) => { let i = 0; for (const c of b) if (c === a[i]) i++; return i === a.length; };
+  const warns = [];
+  if (evs.some(isGoal) && ms && !sub(ms, ps)) warns.push(`Målens ordning skiljer: rapporterat ${ms}, protokoll ${ps} (V = vårt, M = deras). Kontrollera ihopparningen.`);
+  if (score && g.score && g.score.us != null && (g.score.us !== score.us || g.score.them !== score.them))
+    warns.push(`Resultatet skiljer: rapporterat ${g.score.us}–${g.score.them}, protokoll ${score.us}–${score.them}.`);
+  const warn = warns.join(" ");
+  let head = warn ? `⚠ ${warn}\n\n` : "";
+  const ask = m => { const r = confirm(head + m); head = ""; return r; };
+  // Ihopparning per kategori.
+  const pairs = [];
+  for (const c of new Set([...evs, ...old0].map(cat))) {
+    const A = evs.filter(e => cat(e) === c).sort((a, b) => T(a) - T(b)), B = old0.filter(x => cat(x) === c).sort((a, b) => T(a) - T(b));
+    if (A.length === B.length) { A.forEach((a, i) => pairs.push([a, B[i]])); continue; }
+    const GAP = 600, cost = (a, b) => Math.abs(T(a) - T(b)) + (conflicts(a, b).length ? 120 : 0);
+    const D = Array.from({ length: A.length + 1 }, (_, i) => Array.from({ length: B.length + 1 }, (_, j) => (i + j) * GAP));
+    for (let i = 1; i <= A.length; i++) for (let j = 1; j <= B.length; j++)
+      D[i][j] = Math.min(D[i - 1][j - 1] + cost(A[i - 1], B[j - 1]), D[i - 1][j] + GAP, D[i][j - 1] + GAP);
+    for (let i = A.length, j = B.length; i || j;) {
+      if (i && j && D[i][j] === D[i - 1][j - 1] + cost(A[i - 1], B[j - 1])) { pairs.push([A[--i], B[--j]]); }
+      else if (i && D[i][j] === D[i - 1][j] + GAP) pairs.push([A[--i], null]);
+      else pairs.push([null, B[--j]]);
+    }
+  }
+  pairs.sort((x, y) => T(x[0] || x[1]) - T(y[0] || y[1]));
+  let added = 0, changed = 0, removed = 0, kept = 0;
+  const drop = new Set((g.events || []).filter(x => filler(x) && evs.some(isGoal)));
+  removed += drop.size;
+  for (const [e, old] of pairs) {
+    if (e && !old) { addEvent(g, e); added++; continue; }
+    if (!e) {
+      if (old.src === "pdf") { drop.add(old); removed++; continue; }
+      if (old.keep === "missing") { kept++; continue; }
+      if (ask(`${g.name}: rapporterad händelse finns inte i protokollet:\n\n${txt(old)}\n\nOK = ta bort, Avbryt = behåll.`)) { drop.add(old); removed++; }
+      else { old.keep = "missing"; kept++; }
+      continue;
+    }
+    const cf = conflicts(e, old), sig = JSON.stringify(cf.map(k => [k, e[k] ?? null]));
+    const differs = Object.keys(e).some(k => val(old[k]) !== val(e[k]));
+    if (cf.length && (old.keep === sig || !ask(`${g.name}: protokollet skiljer sig från rapporterat.\n\nRapporterat: ${txt(old)}\nProtokoll: ${txt(e)}\n\n` +
+      `OK = använd protokollet, Avbryt = behåll rapporterat${cf.includes("p") ? "" : " (tiden tas ändå från protokollet)"}.`))) {
+      old.keep = sig; kept++;
+      for (const k of Object.keys(e)) if (!cf.includes(k) && k !== "src" && (k !== "time" || !cf.includes("p")) && (k === "time" || val(old[k]) === "")) old[k] = e[k];
+      continue;
+    }
+    if (differs) changed++;
+    Object.assign(old, e); delete old.keep;
+  }
+  g.events = (g.events || []).filter(x => !drop.has(x));
+  sortEv(g);
+  return { added, changed, removed, kept, warn };
 }
 $("filePdf").onchange = async e => {
   try {
     const r = importProtocol(parseProtocol(await pdfItems(await e.target.files[0].arrayBuffer())));
-    $("pdfMsg").textContent = `${r.game.name}${r.ib ? " (kopplad till innebandy.se-matchen" + (r.ib.matchNo ? " " + r.ib.matchNo : "") + ")" : " (ny match, hittade ingen på innebandy.se)"}: ${r.players} spelare och ${r.events} händelser (${r.added} nya). Skott och på-plan finns inte i protokollet – fyll i dem i matchen.`;
+    $("pdfMsg").textContent = `${r.game.name}${r.ib ? " (kopplad till innebandy.se-matchen" + (r.ib.matchNo ? " " + r.ib.matchNo : "") + ")" : " (ny match, hittade ingen på innebandy.se)"}: ${r.players} spelare och ${r.events} händelser (${r.added} nya, ${r.changed} ändrade, ${r.removed} borttagna${r.kept ? `, ${r.kept} rapporterade behållna` : ""})${r.warn ? " ⚠ " + r.warn : ""}. Skott och på-plan finns inte i protokollet – fyll i dem i matchen.`;
   } catch (err) { $("pdfMsg").textContent = "Fel: " + err.message; }
   window.__pdfImports = (window.__pdfImports || 0) + 1;
   e.target.value = "";
