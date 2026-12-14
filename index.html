@@ -608,19 +608,21 @@ const sortEv = g => { (g.events || []).sort((x, y) => tAbs(g, x) - tAbs(g, y)); 
 function resit(g) {
   for (const e of g.events || []) if ((e.t === "g" || e.t === "ga") && e.time && !e.sitMan) e.sit = sitAt(g, tAbs(g, e)) || null;
 }
-// Utvisning i minuter från Utv-kolumnen (2, U2, 2+2, U5, 10, MS, TM, LM, GM) eller koden (2xx, 301, 4xx, 6xx).
+// Utvisning i minuter från Utv-kolumnen (2, U2, 2+2, 2+10, U5, 10, MS, TM, LM, GM) eller koden (2xx, 3xx, 4xx, 6xx).
+// 12 = 2+10 (2 min lagutvisning + 10 min personligt), som innebandy.se registrerar som en enda händelse med kod 3xx.
 function pimFor(utv, code) {
   const u = String(utv || "").toUpperCase().replace(/\s/g, "").replace(/^U(?=\d)/, "");
   if (/^(MS|TM|LM|GM)$/.test(u)) return 25;
   if (u === "2+2" || u === "4") return 4;
+  if (u === "2+10" || u === "12") return 12;
   if (/^(2|5|10)$/.test(u)) return +u;
   const c = +code;
-  return c >= 300 && c < 400 ? 10 : c >= 400 && c < 500 ? 4 : c >= 600 && c < 700 ? 25 : 2;
+  return c >= 300 && c < 400 ? 12 : c >= 400 && c < 500 ? 4 : c >= 600 && c < 700 ? 25 : 2;
 }
 const EV = { g: "Mål", ga: "Insläppt", pen: "Utv vi", open: "Utv mot", gk: "MV-byte", to: "Timeout" };
-const PEN = [[2, "2"], [4, "2+2"], [5, "5"], [10, "10"], [25, "MS"]];
+const PEN = [[2, "2"], [4, "2+2"], [12, "2+10"], [5, "5"], [10, "10"], [25, "MS"]];
 const penLbl = m => (PEN.find(x => x[0] == m) || [0, m])[1] + (m == 25 ? "" : " min");
-const teamMin = m => m == 10 ? 0 : m == 25 ? 5 : +m || 2; // 10 min är personligt och påverkar inte numerären
+const teamMin = m => m == 10 ? 0 : m == 25 ? 5 : m == 12 ? 2 : +m || 2; // 10 min är personligt och påverkar inte numerären, 2+10 ger 2 min
 const lineOn = (g, line) => (g.final || []).filter(f => f.line === line && f.pos !== "MV").map(f => f.pid);
 const goalies = g => [...new Set([...(g.final || []).filter(f => f.pos === "MV").map(f => f.pid),
   ...(g.events || []).filter(e => e.t === "gk" && e.s).map(e => e.s)])];
@@ -656,7 +658,7 @@ function sitAt(g, T) {
     }
     const sc = side[e.t === "g" ? "pen" : "open"], sh = side[e.t === "g" ? "open" : "pen"];
     if (sh.act.length <= sc.act.length) continue;
-    const x = sh.act.filter(p => p.m === 2 || p.m === 4).sort((a, b) => a.st - b.st)[0];
+    const x = sh.act.filter(p => p.m === 2 || p.m === 4 || p.m === 12).sort((a, b) => a.st - b.st)[0];
     if (!x) continue;
     if (x.m === 4 && t < x.st + 120) { x.end = t + 120; x.m = 2; x.st = t; continue; }
     sh.act.splice(sh.act.indexOf(x), 1);
@@ -1298,6 +1300,10 @@ function importProtocol(pr) {
       return ours ? { ...base, t: "pen", s: byNr[e.nr] || null, min, code: e.code } : { ...base, t: "open", nr: e.nr ? String(e.nr) : "", min, code: e.code }; }
     return null;
   }).filter(Boolean);
+  // Kod 3xx med Utv 10 utan egen 2-minutersrad (samma spelare och tid) är hela 2+10 på en rad.
+  const who3 = e => `${e.t}|${e.p}|${e.time}|${e.s || e.nr || ""}`;
+  for (const e of evs) if ((e.t === "pen" || e.t === "open") && e.min === 10 && /^3\d\d$/.test(e.code || "") &&
+    !evs.some(x => x !== e && x.min === 2 && who3(x) === who3(e))) e.min = 12;
   const { added, changed, removed, kept, warn } = mergeEvents(g, evs, pr.score && { us: H ? pr.score[0] : pr.score[1], them: H ? pr.score[1] : pr.score[0] });
   if (pr.score) g.score = { us: H ? pr.score[0] : pr.score[1], them: H ? pr.score[1] : pr.score[0] };
   if (pr.refs.length) g.ref = pr.refs.join(", ");
